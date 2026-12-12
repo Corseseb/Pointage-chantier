@@ -94,6 +94,16 @@
   .who .avatar{width:32px;height:32px;border-radius:50%;background:var(--panel-2);border:1px solid var(--line);
     color:var(--muted);display:grid;place-items:center;font-weight:650;font-size:12px}
   .main{padding:18px 16px 44px;max-width:1180px;margin:0 auto;width:100%}
+  /* v2.10 : Référentiel en grande largeur ; Nom/Prénom à gauche et boutons à droite restent visibles au défilement */
+  .main.large{max-width:1760px}
+  table.collab td,table.collab th{padding:9px 10px}
+  table.collab .stick-l,table.collab .stick-l2,table.collab .stick-r{position:sticky;z-index:1;background:var(--panel)}
+  table.collab thead .stick-l,table.collab thead .stick-l2,table.collab thead .stick-r{background:var(--panel-2);z-index:2}
+  table.collab .stick-l,table.collab .stick-l2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  table.collab .stick-l{left:0;width:180px;min-width:180px;max-width:180px}
+  table.collab .stick-l2{left:180px;width:130px;min-width:130px;max-width:130px;box-shadow:6px 0 6px -6px rgba(0,0,0,.35)}
+  table.collab .stick-r{right:0;box-shadow:-6px 0 6px -6px rgba(0,0,0,.35)}
+  table.collab tbody tr:hover td{background:var(--panel-2)}
   .rolepill{font-size:10px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;
     padding:3px 7px;border-radius:999px;background:var(--green-bg);color:var(--accent)}
 
@@ -264,9 +274,9 @@ const sb = window.supabase.createClient(SB_URL, SB_KEY);
 // et à reporter dans ../VERSIONS.md avec la description de la correction.
 // Il s'affiche en haut à droite de l'écran : c'est le moyen de vérifier d'un coup d'œil
 // quelle version tourne réellement (et que le navigateur n'a pas gardé l'ancienne en cache).
-const APP_VERSION = "2.9";
+const APP_VERSION = "2.10";
 // Date de préparation, posée automatiquement par assemble.py : ne pas la modifier à la main.
-const APP_BUILD = "12/12/2026 à 16h25";
+const APP_BUILD = "12/12/2026 à 16h38";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
 const DCOL = ["h_lundi", "h_mardi", "h_mercredi", "h_jeudi", "h_vendredi"];
@@ -1030,7 +1040,7 @@ function render() {
         '<button class="btn ghost sm" onclick="doLogout()">Quitter</button>' +
         '<span class="muted" style="font-size:11px;margin-left:8px" title="Version de l\'application">v' + APP_VERSION + ' du ' + APP_BUILD + '</span>' +
       '</div></div>' +
-      '<div class="main">' + body + '</div></div>' +
+      '<div class="main' + (S.view === "ref" ? " large" : "") + '">' + body + '</div></div>' +
     (S.modal || "") + (S.busy ? '<div class="overlay"><div class="muted" style="color:#fff">…</div></div>' : "");
   bindTable();
   if (S.profile && isStaff() && S.view === "affiche") renderQR(afficheUrl());
@@ -1808,19 +1818,8 @@ function viewRef() {
         '<button class="btn sm' + (filtreSans ? "" : " primary") + '" onclick="setRefFiltre(\'tous\')">Tous (' + RA.users.length + ')</button>' +
         '<button class="btn sm' + (filtreSans ? " primary" : "") + '" onclick="setRefFiltre(\'sans\')">Sans responsable (' + nbSans + ')</button></div>' +
       (filtreSans && !nbSans ? '<p class="muted">Tous les collaborateurs actifs ont un responsable.</p>' : "") +
-      '<div class="grid-wrap"><table class="grid"><thead><tr><th>Nom</th><th>Prénom</th><th>E-mail</th><th>Grade</th><th>Statut</th><th>Société</th><th>Responsable</th><th>Présence</th><th>E-mail</th><th>Compte</th><th></th></tr></thead><tbody>' +
-      liste.slice().sort(triNom).map((u) => '<tr><td><b>' + esc(u.nom) + '</b></td><td>' + esc(u.prenom) + '</td><td class="muted">' + esc(u.email) + '</td>' +
-        '<td style="white-space:nowrap">' + esc(GRADE_LABEL[u.grade] || "") + (u.est_admin ? ' <span class="rolepill" style="font-size:10px">Admin</span>' : "") + '</td>' +
-        '<td style="white-space:nowrap">' + (u.statut ? esc(STATUT_COURT[u.statut]) : '<span class="muted">—</span>') + '</td>' +
-        '<td style="white-space:nowrap">' + esc(u.societe || "") + '</td>' +
-        '<td style="white-space:nowrap">' + responsableCell(u) + '</td>' +
-        '<td class="muted" style="font-size:12px;white-space:nowrap">' + esc(presenceLabel(u)) + '</td>' +
-        '<td>' + (u.email_valide ? '<span class="chip green"><span class="dot"></span>Validé</span>' : '<span class="chip orange"><span class="dot"></span>En attente</span>') + '</td>' +
-        '<td>' + (u.actif ? '<span class="chip green"><span class="dot"></span>Actif</span>' : '<span class="chip grey"><span class="dot"></span>Inactif</span>') + '</td>' +
-        '<td style="text-align:right;white-space:nowrap">' + (u.email_valide ? "" : '<button class="btn sm" onclick="setUser(\'' + u.id + '\',{email_valide:true})">Valider l\'e-mail</button> ') +
-          '<button class="btn sm" onclick="editUser(\'' + u.id + '\')">Modifier</button> ' +
-          '<button class="btn sm" onclick="setUser(\'' + u.id + '\',{actif:' + (!u.actif) + '})">' + (u.actif ? "Désactiver" : "Réactiver") + '</button></td></tr>').join("") +
-      '</tbody></table></div>' +
+      '<div class="row" style="margin-bottom:10px"><input class="inp" placeholder="Rechercher (nom, e-mail, société, responsable…)" value="' + esc(S.refQ || "") + '" oninput="refRecherche(this.value)" style="max-width:340px"></div>' +
+      '<div id="rc-table">' + tableCollab(liste) + '</div>' +
       '<div class="row" style="margin-top:12px">' +
         '<input class="inp" id="nu-n" placeholder="Nom" style="max-width:130px">' +
         '<input class="inp" id="nu-p" placeholder="Prénom" style="max-width:130px">' +
@@ -1952,6 +1951,50 @@ function responsableOptions(selfId, current, vide) {
     cands.map((x) => '<option value="' + x.id + '"' + (x.id === current ? " selected" : "") + '>' +
       esc(fullName(x)) + ' — ' + esc(GRADE_LABEL[x.grade]) + (x.actif ? "" : " (inactif)") + '</option>').join("");
 }
+// v2.10 : tableau des collaborateurs triable (clic sur l'en-tête : A→Z puis Z→A),
+// avec recherche ; Nom, Prénom et boutons restent visibles quand on fait défiler.
+const ORDRE_GRADE = Object.fromEntries(GRADES.map(([k], i) => [k, i]));
+const COLS_COLLAB = [
+  ["nom", "Nom", (u) => u.nom || ""], ["prenom", "Prénom", (u) => u.prenom || ""], ["email", "E-mail", (u) => u.email || ""],
+  ["grade", "Grade", (u) => ORDRE_GRADE[u.grade] ?? 99], ["statut", "Statut", (u) => STATUT_COURT[u.statut] || "~"],
+  ["societe", "Société", (u) => u.societe || "~"],
+  ["resp", "Responsable", (u) => { const r = u.responsable_id && RA.users.find((x) => x.id === u.responsable_id); return r ? fullName(r) : "~"; }],
+  ["presence", "Présence", (u) => (u.date_arrivee || "0000") + "|" + (u.date_sortie || "9999")],
+  ["valide", "E-mail", (u) => u.email_valide ? 1 : 0], ["actif", "Compte", (u) => u.actif ? 1 : 0],
+];
+function tableCollab(liste) {
+  const t = S.refTri || { col: "nom", sens: 1 };
+  const def = COLS_COLLAB.find((c) => c[0] === t.col) || COLS_COLLAB[0];
+  const q = (S.refQ || "").trim().toLowerCase();
+  const lst = liste.filter((u) => !q || [u.nom, u.prenom, u.email, u.societe, GRADE_LABEL[u.grade], STATUT_LABEL[u.statut], COLS_COLLAB[6][2](u)]
+      .some((v) => String(v || "").toLowerCase().includes(q)))
+    .sort((a, b) => { const x = def[2](a), y = def[2](b);
+      const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y), "fr");
+      return t.sens * c || triNom(a, b); });
+  const th = (c, i) => '<th class="' + (i === 0 ? "stick-l" : i === 1 ? "stick-l2" : "") + '" style="cursor:pointer;white-space:nowrap" onclick="refTrier(\'' + c[0] + '\')" title="Trier">' +
+    c[1] + (t.col === c[0] ? (t.sens > 0 ? " ▲" : " ▼") : ' <span style="opacity:.35">⇅</span>') + '</th>';
+  if (!lst.length) return '<p class="muted">Aucun collaborateur ne correspond.</p>';
+  return '<div class="grid-wrap collab-wrap"><table class="grid collab"><thead><tr>' + COLS_COLLAB.map(th).join("") + '<th class="stick-r"></th></tr></thead><tbody>' +
+    lst.map((u) => '<tr><td class="stick-l" title="' + esc(u.nom) + '"><b>' + esc(u.nom) + '</b></td><td class="stick-l2" title="' + esc(u.prenom) + '">' + esc(u.prenom) + '</td><td class="muted" style="font-size:12.5px">' + esc(u.email) + '</td>' +
+      '<td style="white-space:nowrap">' + esc(GRADE_LABEL[u.grade] || "") + (u.est_admin ? ' <span class="rolepill" style="font-size:10px">Admin</span>' : "") + '</td>' +
+      '<td style="white-space:nowrap">' + (u.statut ? esc(STATUT_COURT[u.statut]) : '<span class="muted">—</span>') + '</td>' +
+      '<td style="white-space:nowrap">' + esc(u.societe || "") + '</td>' +
+      '<td style="white-space:nowrap">' + responsableCell(u) + '</td>' +
+      '<td class="muted" style="font-size:12px;white-space:nowrap">' + esc(presenceLabel(u)) + '</td>' +
+      '<td>' + (u.email_valide ? '<span class="chip green"><span class="dot"></span>Validé</span>' : '<span class="chip orange"><span class="dot"></span>En attente</span>') + '</td>' +
+      '<td>' + (u.actif ? '<span class="chip green"><span class="dot"></span>Actif</span>' : '<span class="chip grey"><span class="dot"></span>Inactif</span>') + '</td>' +
+      '<td class="stick-r" style="text-align:right;white-space:nowrap">' + (u.email_valide ? "" : '<button class="btn sm" onclick="setUser(\'' + u.id + '\',{email_valide:true})">Valider l\'e-mail</button> ') +
+        '<button class="btn sm" onclick="editUser(\'' + u.id + '\')">Modifier</button> ' +
+        '<button class="btn sm" onclick="setUser(\'' + u.id + '\',{actif:' + (!u.actif) + '})">' + (u.actif ? "Désactiver" : "Réactiver") + '</button></td></tr>').join("") +
+    '</tbody></table></div>';
+}
+function listeCollab() { return S.refFiltre === "sans" ? RA.users.filter(sansResponsable) : RA.users; }
+window.refTrier = (col) => {
+  const t = S.refTri || { col: "nom", sens: 1 };
+  S.refTri = { col, sens: t.col === col ? -t.sens : 1 };
+  const el = $("#rc-table"); if (el) el.innerHTML = tableCollab(listeCollab()); else render();
+};
+window.refRecherche = (v) => { S.refQ = v; const el = $("#rc-table"); if (el) el.innerHTML = tableCollab(listeCollab()); };
 function responsableCell(u) {
   const r = u.responsable_id && RA.users.find((x) => x.id === u.responsable_id);
   if (r) return esc(fullName(r)) + (r.actif ? "" : ' <span class="muted">(inactif)</span>');
