@@ -264,9 +264,9 @@ const sb = window.supabase.createClient(SB_URL, SB_KEY);
 // et à reporter dans ../VERSIONS.md avec la description de la correction.
 // Il s'affiche en haut à droite de l'écran : c'est le moyen de vérifier d'un coup d'œil
 // quelle version tourne réellement (et que le navigateur n'a pas gardé l'ancienne en cache).
-const APP_VERSION = "2.7";
+const APP_VERSION = "2.8";
 // Date de préparation, posée automatiquement par assemble.py : ne pas la modifier à la main.
-const APP_BUILD = "12/12/2026 à 14h25";
+const APP_BUILD = "12/12/2026 à 16h15";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
 const DCOL = ["h_lundi", "h_mardi", "h_mercredi", "h_jeudi", "h_vendredi"];
@@ -627,8 +627,11 @@ async function loadDashboard() {
   }).filter(Boolean).sort((a, b) => triNom(a.u, b.u));
   // v2.7 : la liste s'ouvre sur ce qui reste à faire (non renseignés, puis à contrôler).
   const nb = (t) => S.dash.filter((r) => etatFiltre(r) === t).length;
-  S.dashFiltre = nb("manquant") ? "manquant" : nb("controle") ? "controle" : "tous";
-  S.dashStatut = "tous"; S.dashQ = "";
+  // v2.8 : au retour d'un contrôle (même semaine), le filtre choisi est conservé.
+  if (S.dashSemaine !== S.semaine.id) {
+    S.dashFiltre = nb("manquant") ? "manquant" : nb("controle") ? "controle" : "tous";
+    S.dashStatut = "tous"; S.dashQ = ""; S.dashSemaine = S.semaine.id;
+  }
   // tendance : les 12 dernières semaines QUI ONT des pointages (ordre chronologique)
   // PERF-01 : l'agrégation est faite en base (rpc stats_semaines) — avant, cet écran
   // rapatriait TOUTES les feuilles puis TOUTES leurs lignes, et devenait faux au-delà
@@ -1230,7 +1233,7 @@ function viewSheet(userId, asStaff) {
     DAYS.map((_, d) => '<td>' + (fmt(dayTot(S.lignes, d)) || "0") + '</td>').join("") +
     '<td>' + (fmt(total(S.lignes)) || "0") + '</td><td></td><td></td></tr>';
 
-  return (asStaff ? '<a class="backlink" onclick="goto(\'dashboard\')">‹ Retour au tableau de bord</a>' : "") +
+  return (asStaff ? navControle() : "") +
     '<div class="card"><div class="between"><div>' +
       '<h1>' + (asStaff ? (valideur ? "Contrôle du pointage" : "Consultation du pointage") : "Mon pointage") + '</h1>' +
       '<div class="muted">Collaborateur : <b style="color:var(--ink)">' + esc(uname) + '</b></div></div>' +
@@ -1265,7 +1268,8 @@ function viewSheet(userId, asStaff) {
     (valideur ? '<div class="row" style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px">' +
       ((st === "valide" || st === "verrouille")
         ? '<span class="chip green"><span class="dot"></span>' + (absent ? esc(absenceTxt(S.sheet)) : "Pointage validé — " + fmt(total(S.lignes)) + " h") + '</span>' + (st === "valide" ? '<button class="btn sm" onclick="annulerValidation()">' + (absent ? "Annuler l'absence" : "Annuler la validation") + '</button>' : "")
-        : '<button class="btn green" onclick="validerPointage()" ' + (allErrs.length || nbIncomplets || !S.lignes.length ? "disabled" : "") + '>✓ ' + (st === "brouillon" ? "Valider sans transmission" : "Valider le pointage") + '</button><span class="muted">' + (st === "manquant" ? "Pointage non renseigné." : allErrs.length ? "Corriger les incohérences avant de valider." : nbIncomplets ? "Compléter les lignes surlignées avant de valider." : st === "brouillon" ? "Non transmis par le collaborateur — total : " + fmt(total(S.lignes)) + " h" : "Total : " + fmt(total(S.lignes)) + " h") + '</span>') +
+        : '<button class="btn green" onclick="validerPointage()" ' + (allErrs.length || nbIncomplets || !S.lignes.length ? "disabled" : "") + '>✓ ' + (st === "brouillon" ? "Valider sans transmission" : "Valider le pointage") + '</button>' +
+          (suivantId() ? '<button class="btn green" onclick="validerPointage(true)" ' + (allErrs.length || nbIncomplets || !S.lignes.length ? "disabled" : "") + '>✓ Valider et passer au suivant ›</button>' : "") + '<span class="muted">' + (st === "manquant" ? "Pointage non renseigné." : allErrs.length ? "Corriger les incohérences avant de valider." : nbIncomplets ? "Compléter les lignes surlignées avant de valider." : st === "brouillon" ? "Non transmis par le collaborateur — total : " + fmt(total(S.lignes)) + " h" : "Total : " + fmt(total(S.lignes)) + " h") + '</span>') +
       '</div>' : "") +
     '</div>';
 }
@@ -1328,12 +1332,32 @@ window.reprendre = async () => {
   await setStatut("brouillon", { date_transmission: null });
   toast("Pointage rouvert — vous pouvez le modifier.");
 };
-window.validerPointage = async () => {
+// v2.8 : navigation entre les collaborateurs de la liste du tableau de bord
+// (filtre et recherche en cours), sans repasser par le tableau de bord.
+const FILTRE_TXT = { tous: "Tous", manquant: "Non renseignés", controle: "À contrôler", valide: "Validés" };
+function posControle() { const o = S.dashOrdre || []; return { o, i: o.indexOf(S.focusUser) }; }
+function suivantId() { const { o, i } = posControle(); return i >= 0 && i < o.length - 1 ? o[i + 1] : null; }
+function precedentId() { const { o, i } = posControle(); return i > 0 ? o[i - 1] : null; }
+function navControle() {
+  const { o, i } = posControle();
+  const retour = '<a class="backlink" onclick="goto(\'dashboard\')">‹ Retour au tableau de bord</a>';
+  if (i < 0 || o.length < 2) return retour;
+  const p = precedentId(), n = suivantId();
+  return '<div class="between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">' + retour.replace('class="backlink"', 'class="backlink" style="margin:0"') +
+    '<div class="row" style="gap:8px"><span class="muted" style="font-size:12.5px">' + (i + 1) + ' / ' + o.length + ' · ' + esc(FILTRE_TXT[S.dashFiltre] || "Tous") + '</span>' +
+    '<button class="btn sm" ' + (p ? 'onclick="openCollab(\'' + p + '\')"' : "disabled") + '>‹ Précédent</button>' +
+    '<button class="btn sm primary" ' + (n ? 'onclick="openCollab(\'' + n + '\')"' : "disabled") + '>Suivant ›</button></div></div>';
+}
+window.validerPointage = async (puisSuivant) => {
   // Feuille restée en brouillon : le collaborateur a oublié de transmettre ; tracé à part.
   const sansTransmission = S.sheet && S.sheet.statut === "brouillon";
   await setStatut("valide", { date_validation: new Date().toISOString(), validee_par: S.profile.id },
     sansTransmission ? "valide_sans_transmission" : "valide");
-  if (S.sheet && S.sheet.statut === "valide") toast("Pointage validé.");
+  if (S.sheet && S.sheet.statut === "valide") {
+    toast("Pointage validé.");
+    const n = puisSuivant === true && suivantId();
+    if (n) openCollab(n);
+  }
 };
 window.annulerValidation = async () => {
   if (S.sheet && S.sheet.absence_motif) {
@@ -1445,6 +1469,8 @@ function dashListe() {
   const table = (lst) => '<div class="grid-wrap"><table class="grid" style="table-layout:fixed;min-width:640px"><colgroup><col><col style="width:90px"><col style="width:190px"><col style="width:270px"></colgroup>' +
     '<thead><tr><th>Nom Prénom</th><th class="num">Heures</th><th>État</th><th></th></tr></thead><tbody>' +
     lst.map(dashLigne).join("") + '</tbody></table></div>';
+  // v2.8 : ordre affiché, pour « Précédent / Suivant » dans l'écran de contrôle.
+  S.dashOrdre = cles.flatMap((k) => groupes[k].map((r) => r.u.id));
   if (cles.length === 1 && !isLecteur()) return table(vis);
   S.dashFerme = S.dashFerme || {};
   return cles.map((k) => {
@@ -1652,13 +1678,10 @@ function buildWorkbook(rows) {
 
   // 1. Pointage hebdo RJH — même ordre de colonnes que le fichier de suivi.
   const rjh = [["Semaine", "Date", "Nom Prénom", "Bâtiment", "Niveau", "Salle", "Travaux", "Imputation", "Temps (H)", "Info complémentaire"]];
-  rows.forEach((r) => {
-    if (r._jour == null) {   // absent toute la semaine : une ligne au lundi, 0 h, sans imputation
-      const motif = String(r["Motif d'absence"] || "");
-      rjh.push([sem, jourSerie(0), r["Nom Prénom"], "", "", "", "Absent – " + motif.split(" (")[0], "", 0, "Absent toute la semaine. " + motif]);
-    } else {
-      rjh.push([sem, jourSerie(r._jour), r["Nom Prénom"], r["Bâtiment"], r.Niveau, r.Salle, r.Travaux, r.Imputation, round2(r.Heures), r.Observation]);
-    }
+  // v2.8 : par personne puis par date ; les absents de toute la semaine (0 h)
+  // n'y figurent plus (ils restent dans la Synthèse RHMO et le Détail).
+  rows.filter((r) => r._jour != null).forEach((r) => {
+    rjh.push([sem, jourSerie(r._jour), r["Nom Prénom"], r["Bâtiment"], r.Niveau, r.Salle, r.Travaux, r.Imputation, round2(r.Heures), r.Observation]);
   });
   XLSX.utils.book_append_sheet(wb, feuilleAoa(rjh, { largeurs: [9, 11, 26, 10, 8, 10, 22, 11, 10, 36], dates: [1], heures: [8], filtre: true }), "Pointage hebdo RJH");
 
@@ -1680,7 +1703,15 @@ function buildWorkbook(rows) {
 
   // 3. ETT — intérimaires seulement (statut ETT de la fiche collaborateur).
   const ett = [["Nom Prénom", "Date", "Temps (H)"]];
-  rows.filter((r) => r._statut === "ett" && r._jour != null).forEach((r) => ett.push([r["Nom Prénom"], jourSerie(r._jour), round2(r.Heures)]));
+  // v2.8 : une ligne par personne et par jour, toutes imputations additionnées.
+  const parJour = new Map();
+  rows.filter((r) => r._statut === "ett" && r._jour != null).forEach((r) => {
+    const k = r["Nom Prénom"] + "|" + r._jour;
+    const x = parJour.get(k) || { n: r["Nom Prénom"], j: r._jour, h: 0 };
+    x.h += r.Heures || 0; parJour.set(k, x);
+  });
+  [...parJour.values()].sort((a, b) => a.n.localeCompare(b.n, "fr") || a.j - b.j)
+    .forEach((x) => ett.push([x.n, jourSerie(x.j), round2(x.h)]));
   const ettVide = ett.length === 1;
   if (ettVide) ett.push(["Aucun intérimaire cette semaine (statut « ETT » à renseigner dans Référentiel → Collaborateurs)."]);
   XLSX.utils.book_append_sheet(wb, feuilleAoa(ett, { largeurs: [28, 12, 11], dates: [1], heures: [2], filtre: !ettVide }), "ETT");
