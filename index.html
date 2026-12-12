@@ -264,9 +264,9 @@ const sb = window.supabase.createClient(SB_URL, SB_KEY);
 // et à reporter dans ../VERSIONS.md avec la description de la correction.
 // Il s'affiche en haut à droite de l'écran : c'est le moyen de vérifier d'un coup d'œil
 // quelle version tourne réellement (et que le navigateur n'a pas gardé l'ancienne en cache).
-const APP_VERSION = "2.6";
+const APP_VERSION = "2.7";
 // Date de préparation, posée automatiquement par assemble.py : ne pas la modifier à la main.
-const APP_BUILD = "24/10/2026 à 20h42";
+const APP_BUILD = "12/12/2026 à 14h25";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
 const DCOL = ["h_lundi", "h_mardi", "h_mercredi", "h_jeudi", "h_vendredi"];
@@ -278,14 +278,22 @@ const GRADES = [
   ["responsable_zone", "Responsable de zone"], ["chef_atelier", "Chef d'atelier"],
   ["conducteur_travaux", "Conducteur de travaux"], ["responsable_travaux", "Responsable de travaux"],
   ["directeur_travaux", "Directeur Travaux"],
+  // v2.7 (SQL/12) : lecture de tout le chantier + export, ne saisit ni ne valide rien.
+  ["assistante", "Assistante"],
 ];
 const GRADE_LABEL = Object.fromEntries(GRADES);
+// v2.7 (SQL/12) : statut et société de chaque collaborateur (visibilité ST / ETT / CDI).
+const STATUTS = [["cdi", "CDI"], ["ett", "ETT (intérimaire)"], ["sous_traitant", "Sous-traitant"], ["prestataire", "Prestataire"]];
+const STATUT_LABEL = Object.fromEntries(STATUTS);
+const STATUT_COURT = { cdi: "CDI", ett: "ETT", sous_traitant: "ST", prestataire: "Presta." };
+// Imputations d'absence : hors des heures RHMO dans l'export.
+const IMPUTATIONS_ABSENCE = ["ABS", "MAL", "FOR", "CP", "CONG", "FERIE", "RTT"];
 // Absence toute la semaine (SQL/10) : feuille validée à 0 h avec un motif.
 const ABSENCES = [["conges", "Congés"], ["maladie", "Maladie"], ["formation", "Formation"], ["autre", "Autre"]];
 const ABSENCE_LABEL = Object.fromEntries(ABSENCES);
 const absenceTxt = (f) => "Absent – " + ABSENCE_LABEL[f.absence_motif] + (f.absence_detail ? " (" + f.absence_detail + ")" : "");
 // Peuvent être choisis comme responsable (valideur de 1er niveau).
-const GRADES_VALIDEURS = ["chef_chantier", "conducteur_travaux", "responsable_travaux", "directeur_travaux"];
+const GRADES_VALIDEURS = ["chef_chantier", "responsable_zone", "conducteur_travaux", "responsable_travaux", "directeur_travaux"];
 // Valideurs finaux : valident tout le monde, eux compris, et n'ont pas de responsable.
 const GRADES_FINAUX = ["responsable_travaux", "directeur_travaux"];
 const STATE_META = {
@@ -318,24 +326,32 @@ const parseCell = (v) => { const s = String(v).trim().replace(",", "."); if (s =
 const rowSub = (l) => DCOL.reduce((a, k) => a + (typeof l[k] === "number" ? l[k] : num(l[k])), 0);
 const dayTot = (ls, i) => ls.reduce((a, l) => { const v = l[DCOL[i]]; return a + (typeof v === "number" ? v : num(v)); }, 0);
 const total = (ls) => ls.reduce((a, l) => a + rowSub(l), 0);
-const fullName = (u) => u.prenom + " " + u.nom;
-const initials = (u) => (u.prenom[0] + u.nom[0]).toUpperCase();
+// v2.7 : partout « NOM Prénom », comme dans les fichiers de Cécile.
+const fullName = (u) => u.nom + " " + u.prenom;
+const initials = (u) => ((u.nom || "?")[0] + (u.prenom || "?")[0]).toUpperCase();
+const triNom = (a, b) => fullName(a).localeCompare(fullName(b), "fr");
 // Droits (mêmes règles qu'en base, SQL/09) :
 //  - isStaff : lecture de tout (valideur final ou administrateur) → menus complets ;
 //  - isFinal : Responsable / Directeur travaux → valide tout le monde, lui compris,
 //    et agit sur une semaine verrouillée ;
-//  - isChefEquipe : Chef de chantier / Conducteur → son équipe seulement.
+//  - isChefEquipe : Chef de chantier / Responsable de zone / Conducteur → son équipe seulement.
+//  - isAssistante : lecture de tout le chantier et export, rien d'autre (v2.7).
 // La case Administrateur ne donne pas le droit de valider.
-const GRADES_EQUIPE = ["chef_chantier", "conducteur_travaux"];
+const GRADES_EQUIPE = ["chef_chantier", "responsable_zone", "conducteur_travaux"];
 const isStaff = () => !!S.profile && (S.profile.est_admin || GRADES_FINAUX.includes(S.profile.grade));
 const isAdmin = () => !!S.profile && S.profile.est_admin;
 const isFinal = () => !!S.profile && GRADES_FINAUX.includes(S.profile.grade);
 const isChefEquipe = () => !!S.profile && GRADES_EQUIPE.includes(S.profile.grade);
-const aTableauDeBord = () => isStaff() || isChefEquipe();
+const isAssistante = () => !!S.profile && S.profile.grade === "assistante";
+const isLecteur = () => isStaff() || isAssistante();          // voit tout le chantier
+const peutExporter = () => isFinal() || isAssistante();
+const aTableauDeBord = () => isStaff() || isChefEquipe() || isAssistante();
+// Une assistante n'a pas de pointage à faire : jamais « Non renseignée ».
+const pointageAttendu = (u, sem) => u.actif && u.grade !== "assistante" && presentSemaine(u, sem);
 const peutValider = (u) => !!u && (isFinal() ||
   (isChefEquipe() && u.id !== S.profile.id && u.responsable_id === S.profile.id));
 // Compte à affecter : ni responsable, ni valideur final (qui n'en a pas besoin).
-const sansResponsable = (u) => u.actif && !u.responsable_id && !GRADES_FINAUX.includes(u.grade);
+const sansResponsable = (u) => u.actif && !u.responsable_id && !GRADES_FINAUX.includes(u.grade) && u.grade !== "assistante";
 const semLabel = (s) => s ? `Semaine ${s.numero} — du ${frDate(s.date_debut)} au ${frDate(s.date_fin)}` : "";
 // ---- Présence attendue d'un collaborateur sur une semaine donnée ----
 // date_arrivee / date_sortie sont facultatives (voir SQL/07). Vides = présent
@@ -601,14 +617,18 @@ async function loadDashboard() {
   // Un chef de chantier ou un conducteur ne reçoit de la base que lui-même et son
   // équipe (SQL/09). Sa propre feuille sort de la liste : il ne peut pas la valider,
   // elle est rappelée à part en tête de l'écran.
-  const equipeSeule = !isStaff();
+  const equipeSeule = !isLecteur();
   S.dash = (users || []).filter((u) => !equipeSeule || u.id !== S.profile.id).map((u) => {
     const f = byUser[u.id];
-    const attendu = u.actif && presentSemaine(u, S.semaine);
+    const attendu = pointageAttendu(u, S.semaine);
     if (!attendu && !f) return null;
     return { u, statut: statutFeuille(f), absence: f && f.absence_motif ? f : null,
       total: f ? total(f.lignes || []) : 0, horsPeriode: !attendu };
-  }).filter(Boolean);
+  }).filter(Boolean).sort((a, b) => triNom(a.u, b.u));
+  // v2.7 : la liste s'ouvre sur ce qui reste à faire (non renseignés, puis à contrôler).
+  const nb = (t) => S.dash.filter((r) => etatFiltre(r) === t).length;
+  S.dashFiltre = nb("manquant") ? "manquant" : nb("controle") ? "controle" : "tous";
+  S.dashStatut = "tous"; S.dashQ = "";
   // tendance : les 12 dernières semaines QUI ONT des pointages (ordre chronologique)
   // PERF-01 : l'agrégation est faite en base (rpc stats_semaines) — avant, cet écran
   // rapatriait TOUTES les feuilles puis TOUTES leurs lignes, et devenait faux au-delà
@@ -697,6 +717,39 @@ async function deverrouillerSemaine() {
   S.busy = false; render();
 }
 
+/* ---------- réaffectation (v2.7, SQL/12) ---------- */
+// Un chef de chantier, un R.Z ou un conducteur confie un membre de SON équipe
+// à un autre chef de chantier ou R.Z. La base vérifie tout et trace au journal.
+window.askReaffecter = async (userId) => {
+  const r = (S.dash || []).find((x) => x.u.id === userId); if (!r) return;
+  S.busy = true; render();
+  const { data, error } = await sb.rpc("responsables_possibles");
+  S.busy = false;
+  if (error) { render(); return alert(errMsg(error)); }
+  const cands = (data || []).filter((x) => x.id !== S.profile.id && x.id !== userId);
+  if (!cands.length) { render(); return alert("Aucun autre chef de chantier ou responsable de zone actif."); }
+  S.modal = modal("Réaffecter " + esc(fullName(r.u)),
+    '<p class="muted" style="margin-top:0">Choisissez son nouveau responsable. Il validera ses heures à partir de maintenant, ' +
+      'y compris pour la semaine en cours si elle n\'est pas encore validée.</p>' +
+    '<div class="field"><label>Nouveau responsable</label><select class="inp" id="ra-n">' +
+      cands.map((x) => '<option value="' + x.id + '">' + esc(x.nom + " " + x.prenom) + ' — ' + esc(GRADE_LABEL[x.grade] || "") + '</option>').join("") +
+    '</select></div>' +
+    '<div class="alert ok"><span>ℹ</span><div>La réaffectation est enregistrée au journal (qui, quand, de qui vers qui). Elle disparaîtra de votre équipe.</div></div>',
+    '<button class="btn" onclick="closeModal()">Annuler</button><button class="btn primary" onclick="doReaffecter(\'' + userId + '\')">Réaffecter</button>');
+  render();
+};
+window.doReaffecter = async (userId) => {
+  const n = $("#ra-n") && $("#ra-n").value; if (!n) return;
+  S.busy = true; render();
+  try {
+    const { data, error } = await sb.rpc("reaffecter", { p_user: userId, p_nouveau: n });
+    if (error) throw error;
+    S.modal = null; await loadDashboard();
+    toast("Réaffecté à " + ((data && data.vers) || "son nouveau responsable") + ".");
+  } catch (e) { alert(errMsg(e)); }
+  S.busy = false; render();
+};
+
 /* ---------- export ---------- */
 // Seuls les pointages VALIDÉS partent en comptabilité. Un brouillon n'a été ni
 // relu par son auteur ni contrôlé par le responsable : il n'a pas à être payé.
@@ -714,22 +767,31 @@ async function fetchDetail() {
   const uids = [...new Set(feuilles.flatMap((f) => [f.app_user_id, f.validee_par, f.verrouillee_par]).filter(Boolean))];
   let umap = {};
   if (uids.length) {
-    const { data: us } = await sb.from("app_users").select("id, prenom, nom, email, grade").in("id", uids);
+    const { data: us } = await sb.from("app_users").select("id, prenom, nom, email, grade, statut, societe").in("id", uids);
     (us || []).forEach((u) => umap[u.id] = u);
   }
   const nomDe = (id) => umap[id] ? fullName(umap[id]) : "";
   const rows = [];
+  // Champs internes (non énumérables) : ils servent aux onglets de l'Excel
+  // sans apparaître comme colonnes dans le Détail ni dans le CSV.
+  const cache = (row, statut, jour) => {
+    Object.defineProperty(row, "_statut", { value: statut || "", enumerable: false });
+    Object.defineProperty(row, "_jour", { value: jour, enumerable: false });   // 0 = lundi, null = semaine entière
+    return row;
+  };
   feuilles.forEach((f) => {
     const u = umap[f.app_user_id] || { prenom: "?", nom: "?", email: "" };
     // Colonnes v2.5 (PRD US-20) : grade, valideurs des deux niveaux, motif d'absence.
-    const commun = { Collaborateur: fullName(u), "E-mail": u.email, Grade: GRADE_LABEL[u.grade] || "", Semaine: "S" + S.semaine.numero };
+    // v2.7 : « Nom Prénom », statut et société.
+    const commun = { "Nom Prénom": fullName(u), "E-mail": u.email, Grade: GRADE_LABEL[u.grade] || "",
+      Statut: STATUT_LABEL[u.statut] || "", "Société": u.societe || "", Semaine: "S" + S.semaine.numero };
     const fin = {
       "Motif d'absence": f.absence_motif ? ABSENCE_LABEL[f.absence_motif] + (f.absence_detail ? " (" + f.absence_detail + ")" : "") : "",
       "Validé par (1er niveau)": nomDe(f.validee_par), "Validé par (2e niveau)": nomDe(f.verrouillee_par),
     };
     // Un absent n'a aucune ligne : il figure quand même, à 0 h, avec son motif.
     if (f.absence_motif) {
-      rows.push(Object.assign({}, commun, { Date: "", Jour: "", "Bâtiment": "", Niveau: "", Salle: "", Travaux: "", Imputation: "", Heures: 0, Observation: "" }, fin));
+      rows.push(cache(Object.assign({}, commun, { Date: "", Jour: "", "Bâtiment": "", Niveau: "", Salle: "", Travaux: "", Imputation: "", Heures: 0, Observation: "" }, fin), u.statut, null));
       return;
     }
     (f.lignes || []).forEach((l) => {
@@ -739,14 +801,16 @@ async function fetchDetail() {
       const tv = (S.ref.typologies.find((x) => x.id === l.typologie_id) || {}).libelle || "";
       DCOL.forEach((k, i) => {
         const h = typeof l[k] === "number" ? l[k] : num(l[k]);
-        if (h) rows.push(Object.assign({}, commun, {
+        if (h) rows.push(cache(Object.assign({}, commun, {
           Date: dateOfDay(i), Jour: DAYS[i], "Bâtiment": b, Niveau: nv, Salle: sl,
           Travaux: tv, Imputation: l.imputation || "", Heures: h, Observation: l.observation || "",
-        }, fin));
+        }, fin), u.statut, i));
       });
     });
   });
-  return rows;
+  // Trié par nom, puis par jour : prêt à coller dans les fichiers de suivi.
+  return rows.sort((a, b) => a["Nom Prénom"].localeCompare(b["Nom Prénom"], "fr") ||
+    ((a._jour == null ? -1 : a._jour) - (b._jour == null ? -1 : b._jour)));
 }
 // specs §11.2 : séparateur « ; », UTF-8 avec BOM, décimales avec la virgule.
 // La virgule manquait : les nombres partaient avec un point.
@@ -799,7 +863,7 @@ const ACTION_LABEL = {
   valide_sans_transmission: "Pointage validé sans transmission", annulation_validation: "Validation annulée",
   absence: "Déclaré absent", annulation_absence: "Absence annulée",
   validation_semaine: "Semaine validée et verrouillée", deverrouillage_semaine: "Semaine déverrouillée",
-  correction: "Pointage corrigé",
+  correction: "Pointage corrigé", reaffectation: "Réaffecté à un autre responsable",
 };
 async function loadHistorique() {
   if (S.histTab === "semaines") {
@@ -864,9 +928,11 @@ async function loadHistorique() {
     }
     S.hist.journal = (j || []).map((r) => {
       const f = fmap[r.feuille_id];
+      const ra = r.action === "reaffectation" && r.details ? r.details : null;
       return {
-        date: r.created_at, action: ACTION_LABEL[r.action] || r.action, motif: r.motif,
-        collab: f && umap[f.app_user_id] ? fullName(umap[f.app_user_id]) : (r.details && r.details.semaine ? "Semaine " + r.details.semaine : "—"),
+        date: r.created_at, action: ACTION_LABEL[r.action] || r.action,
+        motif: ra ? "de " + ra.de + " vers " + ra.vers : r.motif,
+        collab: ra ? ra.collaborateur : f && umap[f.app_user_id] ? fullName(umap[f.app_user_id]) : (r.details && r.details.semaine ? "Semaine " + r.details.semaine : "—"),
         semaine: f && smap[f.semaine_id] ? "S" + smap[f.semaine_id].numero : (r.details && r.details.semaine ? "S" + r.details.semaine : ""),
         auteur: umap[r.auteur_id] ? fullName(umap[r.auteur_id]) : "—",
       };
@@ -941,7 +1007,7 @@ function render() {
   if (!aTableauDeBord()) body = viewSheet(S.profile.id, false);
   else if (S.view === "mon-pointage") body = viewSheet(S.profile.id, false);   // FONC-01
   else if (S.view === "sheet" || S.view === "control") body = viewSheet(S.focusUser, true);
-  else if (S.view === "export") body = isFinal() ? viewExport() : viewDashboard();
+  else if (S.view === "export") body = peutExporter() ? viewExport() : viewDashboard();
   else if (S.view === "email") body = isFinal() ? viewEmail() : viewDashboard();
   else if (S.view === "ref") body = isAdmin() ? viewRef() : viewDashboard();
   else if (S.view === "affiche") body = viewAffiche();
@@ -1001,7 +1067,9 @@ function nav() {
   const items = isStaff()
     ? [["dashboard", "Tableau de bord"], ["mon-pointage", "Mon pointage"], ["export", "Export"], ["historique", "Historique"], ["affiche", "Affiche QR"]]
         .filter((it) => it[0] !== "export" || isFinal())   // export : Responsables et Directeurs travaux (PRD US-18)
-    : [["dashboard", "Mon équipe"], ["mon-pointage", "Mon pointage"]];   // chef de chantier, conducteur
+    : isAssistante()
+      ? [["dashboard", "Tableau de bord"], ["export", "Export"]]          // consultation + export (v2.7)
+      : [["dashboard", "Mon équipe"], ["mon-pointage", "Mon pointage"]];   // chef de chantier, R.Z, conducteur
   if (isAdmin()) items.push(["ref", "Référentiel"]);
   return '<div class="nav">' + items.map((it) => {
     const on = S.view === it[0] || (it[0] === "dashboard" && (S.view === "sheet" || S.view === "control"));
@@ -1164,7 +1232,7 @@ function viewSheet(userId, asStaff) {
 
   return (asStaff ? '<a class="backlink" onclick="goto(\'dashboard\')">‹ Retour au tableau de bord</a>' : "") +
     '<div class="card"><div class="between"><div>' +
-      '<h1>' + (asStaff ? "Contrôle du pointage" : "Mon pointage") + '</h1>' +
+      '<h1>' + (asStaff ? (valideur ? "Contrôle du pointage" : "Consultation du pointage") : "Mon pointage") + '</h1>' +
       '<div class="muted">Collaborateur : <b style="color:var(--ink)">' + esc(uname) + '</b></div></div>' +
       weekPicker() + '</div>' +
     '<div class="row" style="margin:10px 0 12px"><span class="chip ' + meta.chip + '"><span class="dot"></span>' + ((!asStaff && transmis) ? "À contrôler par le responsable" : meta.txt) + '</span>' +
@@ -1238,7 +1306,7 @@ window.changeWeek = async (id) => {
   }
   S.semaine = cible; S.busy = true; render();
   if (aTableauDeBord() && (S.view === "dashboard")) await loadDashboard();
-  else await loadSheetFor(S.focusUser || S.profile.id);
+  else if (S.view !== "export" && S.view !== "email") await loadSheetFor(S.focusUser || S.profile.id);
   S.busy = false; render();
 };
 window.addLigne = () => { readTable(); S.lignes.push(newLigne()); render(); };
@@ -1331,11 +1399,73 @@ function liveTot() {
 }
 
 /* ---------- DASHBOARD ---------- */
+// v2.7 : un collaborateur n'apparaît plus qu'une fois. Compteurs cliquables
+// (filtres), recherche par nom, liste groupée par responsable, repliable.
+const etatFiltre = (r) => (r.statut === "valide" || r.statut === "verrouille") ? "valide" : r.statut === "manquant" ? "manquant" : "controle";
+function dashVisibles() {
+  const q = (S.dashQ || "").trim().toLowerCase();
+  return (S.dash || []).filter((r) =>
+    (S.dashFiltre === "tous" || !S.dashFiltre || etatFiltre(r) === S.dashFiltre) &&
+    (!S.dashStatut || S.dashStatut === "tous" || (r.u.statut || "aucun") === S.dashStatut) &&
+    (!q || fullName(r.u).toLowerCase().includes(q)));
+}
+function dashLigne(r) {
+  const m = STATE_META[r.statut];
+  const rolePill = r.u.grade && r.u.grade !== "operateur"
+    ? ' <span class="rolepill" style="font-size:10px;vertical-align:middle">' + esc(GRADE_LABEL[r.u.grade]) + '</span>' : "";
+  const statutPill = r.u.statut
+    ? ' <span class="rolepill" style="font-size:10px;vertical-align:middle" title="' + esc(STATUT_LABEL[r.u.statut] + (r.u.societe ? " — " + r.u.societe : "")) + '">' + esc(STATUT_COURT[r.u.statut]) + (r.u.societe ? " · " + esc(r.u.societe) : "") + '</span>' : "";
+  // Ligne conservée parce qu'il y a des heures saisies, alors que la personne
+  // n'est pas censée être présente cette semaine-là : signalé, jamais masqué.
+  const horsP = r.horsPeriode
+    ? ' <span class="chip orange" style="font-size:10px;vertical-align:middle" title="Des heures sont saisies alors que cette personne n\'est pas déclarée présente sur cette semaine (voir Référentiel → Collaborateurs).">Hors période</span>' : "";
+  const aValider = peutValider(r.u) && (r.statut === "a_controler" || r.statut === "brouillon");
+  const reaff = isChefEquipe() && r.u.responsable_id === S.profile.id;
+  return '<tr><td><b>' + esc(fullName(r.u)) + '</b>' + rolePill + statutPill + horsP + '</td>' +
+    '<td class="num">' + (r.statut === "manquant" ? "—" : (fmt(r.total) || "0") + " h") + '</td>' +
+    '<td><span class="chip ' + m.chip + '"><span class="dot"></span>' + (r.absence ? esc(absenceTxt(r.absence)) : m.txt) + '</span></td>' +
+    '<td style="text-align:right;white-space:nowrap">' +
+      (r.statut === "manquant" && peutValider(r.u) ? '<button class="btn sm" onclick="askAbsent(\'' + r.u.id + '\')">Déclarer absent</button> ' : "") +
+      (reaff ? '<button class="btn sm" onclick="askReaffecter(\'' + r.u.id + '\')">Réaffecter</button> ' : "") +
+      '<button class="btn sm' + (aValider ? " primary" : "") + '" onclick="openCollab(\'' + r.u.id + '\')">' + (aValider ? "Contrôler" : "Voir") + '</button></td></tr>';
+}
+function dashListe() {
+  const vis = dashVisibles();
+  if (!(S.dash || []).length) return '<p class="muted">' + (isLecteur() ? "Aucun collaborateur présent sur cette semaine."
+    : "Aucun collaborateur de votre équipe n'est présent cette semaine. L'administrateur affecte les équipes dans Référentiel → Collaborateurs.") + '</p>';
+  if (!vis.length) return '<p class="muted">Aucun collaborateur pour ce filtre. <a onclick="setDashFiltre(\'tous\')">Tout afficher</a></p>';
+  // Groupes par responsable (lecture globale) ; une seule liste pour un chef d'équipe.
+  const groupes = {};
+  vis.forEach((r) => { const k = r.u.responsable_id || "_sans"; (groupes[k] = groupes[k] || []).push(r); });
+  const cles = Object.keys(groupes);
+  const nomResp = (k) => { const x = k !== "_sans" && (S.dashUsers || []).find((y) => y.id === k);
+    return x ? fullName(x) + " · " + (GRADE_LABEL[x.grade] || "") : "Sans responsable (validé par un responsable ou directeur travaux)"; };
+  cles.sort((a, b) => a === "_sans" ? 1 : b === "_sans" ? -1 : nomResp(a).localeCompare(nomResp(b), "fr"));
+  // Largeurs fixes : les colonnes restent alignées d'un groupe à l'autre.
+  const table = (lst) => '<div class="grid-wrap"><table class="grid" style="table-layout:fixed;min-width:640px"><colgroup><col><col style="width:90px"><col style="width:190px"><col style="width:270px"></colgroup>' +
+    '<thead><tr><th>Nom Prénom</th><th class="num">Heures</th><th>État</th><th></th></tr></thead><tbody>' +
+    lst.map(dashLigne).join("") + '</tbody></table></div>';
+  if (cles.length === 1 && !isLecteur()) return table(vis);
+  S.dashFerme = S.dashFerme || {};
+  return cles.map((k) => {
+    const lst = groupes[k];
+    const aTraiter = lst.filter((r) => etatFiltre(r) !== "valide").length;
+    const ferme = !!S.dashFerme[k];
+    return '<div style="border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden">' +
+      '<div class="between" style="padding:9px 12px;cursor:pointer;background:var(--panel-2)" onclick="toggleGroupe(\'' + k + '\')">' +
+        '<b style="font-size:14px">' + (ferme ? "▸ " : "▾ ") + esc(nomResp(k)) + ' <span class="muted" style="font-weight:400">(' + lst.length + ')</span></b>' +
+        (aTraiter ? '<span class="chip orange"><span class="dot"></span>' + aTraiter + ' à traiter</span>' : '<span class="chip green"><span class="dot"></span>Complet</span>') +
+      '</div>' + (ferme ? "" : table(lst)) + '</div>';
+  }).join("");
+}
+window.setDashFiltre = (f) => { S.dashFiltre = f; render(); };
+window.setDashStatut = (s) => { S.dashStatut = s; render(); };
+window.toggleGroupe = (k) => { S.dashFerme = S.dashFerme || {}; S.dashFerme[k] = !S.dashFerme[k]; render(); };
+window.dashRecherche = (v) => { S.dashQ = v; const el = $("#dash-list"); if (el) el.innerHTML = dashListe(); };
 function viewDashboard() {
   const d = S.dash || [];
-  let c = { ok: 0, ctrl: 0, miss: 0 };
-  d.forEach((r) => { if (r.statut === "valide" || r.statut === "verrouille") c.ok++; else if (r.statut === "manquant") c.miss++; else c.ctrl++; });
-  const validated = d.filter((r) => r.statut === "valide" || r.statut === "verrouille").length;
+  const c = { tous: d.length, manquant: 0, controle: 0, valide: 0 };
+  d.forEach((r) => c[etatFiltre(r)]++);
   const totHeures = d.reduce((a, r) => a + (r.total || 0), 0);
   // Même règle que la base (semaine_bloquants, SQL/11) : bloque toute personne
   // attendue sans feuille validée, et toute feuille avec des heures non validée.
@@ -1344,48 +1474,45 @@ function viewDashboard() {
   const compte = d.filter((r) => !(r.horsPeriode && r.statut === "manquant"));
   const semVerrou = compte.length > 0 && compte.every((r) => r.statut === "verrouille");
   const unVerrou = d.some((r) => r.statut === "verrouille");
-  const rows = d.map((r) => {
-    const m = STATE_META[r.statut];
-    const rolePill = r.u.grade && r.u.grade !== "operateur"
-      ? ' <span class="rolepill" style="font-size:10px;vertical-align:middle">' + esc(GRADE_LABEL[r.u.grade]) + '</span>' : "";
-    // Ligne conservée parce qu'il y a des heures saisies, alors que la personne
-    // n'est pas censée être présente cette semaine-là : signalé, jamais masqué.
-    const horsP = r.horsPeriode
-      ? ' <span class="chip orange" style="font-size:10px;vertical-align:middle" title="Des heures sont saisies alors que cette personne n\'est pas déclarée présente sur cette semaine (voir Référentiel → Collaborateurs).">Hors période</span>' : "";
-    // Pour la lecture globale : le responsable de chacun, pour savoir qui relancer.
-    const resp = isStaff() && r.u.responsable_id && (S.dashUsers || []).find((x) => x.id === r.u.responsable_id);
-    const aValider = peutValider(r.u) && (r.statut === "a_controler" || r.statut === "brouillon");
-    return '<tr><td><b>' + esc(fullName(r.u)) + '</b>' + rolePill + horsP + '<div class="muted" style="font-size:12px">' + esc(r.u.email) +
-        (resp ? ' · resp. ' + esc(fullName(resp)) : "") + '</div></td>' +
-      '<td class="num">' + (r.statut === "manquant" ? "—" : fmt(r.total) + " h") + '</td>' +
-      '<td><span class="chip ' + m.chip + '"><span class="dot"></span>' + (r.absence ? esc(absenceTxt(r.absence)) : m.txt) + '</span></td>' +
-      '<td style="text-align:right;white-space:nowrap">' +
-        (r.statut === "manquant" && peutValider(r.u) ? '<button class="btn sm" onclick="askAbsent(\'' + r.u.id + '\')">Déclarer absent</button> ' : "") +
-        '<button class="btn sm' + (aValider ? " primary" : "") + '" onclick="openCollab(\'' + r.u.id + '\')">' + (aValider ? "Contrôler" : "Voir") + '</button></td></tr>';
-  }).join("");
-  const equipeSeule = !isStaff();
+  const equipeSeule = !isLecteur();
   const mine = equipeSeule ? STATE_META[S.dashMine || "manquant"] : null;
+  const kpi = (k, n, l, col) => '<div class="kpi" style="cursor:pointer;' + (S.dashFiltre === k ? "outline:2px solid var(--accent);outline-offset:-2px" : "") + '" onclick="setDashFiltre(\'' + k + '\')">' +
+    '<div class="n"' + (col ? ' style="color:' + col + '"' : "") + '>' + n + '</div><div class="l">' + l + '</div></div>';
+  // Répartition ST / ETT / CDI de la semaine, en personnes et en heures (lecture globale).
+  let repart = "";
+  if (isLecteur() && d.length) {
+    const st = {};
+    d.forEach((r) => { const k = r.u.statut || "aucun"; const x = st[k] || (st[k] = { n: 0, h: 0 }); x.n++; x.h += r.total || 0; });
+    const ordre = ["ett", "sous_traitant", "cdi", "prestataire", "aucun"].filter((k) => st[k]);
+    const pastille = (k, lbl, x) => '<button class="btn sm' + ((S.dashStatut || "tous") === k ? " primary" : "") + '" onclick="setDashStatut(\'' + k + '\')">' + lbl + (x ? ' · ' + x.n + ' pers. · ' + (fmt(x.h) || "0") + ' h' : "") + '</button>';
+    repart = '<div class="row" style="margin-top:12px;gap:6px;flex-wrap:wrap"><span class="muted" style="font-size:12px">Effectif :</span>' +
+      pastille("tous", "Tous", null) +
+      ordre.map((k) => pastille(k, k === "aucun" ? "Statut non renseigné" : STATUT_COURT[k], st[k])).join("") + '</div>';
+  }
   return '<div class="between"><div><h1>' + (equipeSeule ? "Mon équipe" : "Tableau de bord") + '</h1><div class="muted">' + esc(semLabel(S.semaine)) + '</div></div>' +
-    '<div class="row">' + weekPicker() + (isFinal() ? '<button class="btn" onclick="goto(\'export\')">↓ Export</button>' : "") +
+    '<div class="row">' + weekPicker() + (peutExporter() ? '<button class="btn" onclick="goto(\'export\')">↓ Export</button>' : "") +
     (semVerrou ? '<span class="chip green"><span class="dot"></span>Semaine verrouillée</span>'
       : unVerrou ? '<span class="chip orange"><span class="dot"></span>Partiellement verrouillée</span>' : "") +
     // Déverrouiller : valideurs finaux seulement, dès qu'une feuille est verrouillée.
     (isFinal() && unVerrou ? '<button class="btn" onclick="askDeverrouiller()">Déverrouiller la semaine</button>' : "") +
+    (isFinal() && !semVerrou ? '<button class="btn primary" ' + (bloquants.length ? "disabled title=\"Toutes les feuilles doivent être validées, absents compris\"" : "") +
+      ' onclick="askValiderSemaine(' + compte.length + ')">✓ Valider la semaine' + (bloquants.length ? " (" + bloquants.length + " bloquant" + (bloquants.length > 1 ? "s" : "") + ")" : "") + '</button>' : "") +
     '</div></div>' +
-    (isFinal() && !semVerrou ? carteValiderSemaine(bloquants, compte.length) : "") +
+    (isFinal() && !semVerrou && bloquants.length ? '<div class="muted" style="font-size:12.5px;margin-top:6px">' + bloquants.length + ' feuille(s) bloquent la validation de la semaine : ' +
+      'cliquez sur « Non renseignés » ou « À contrôler » pour les voir, puis Contrôler ou Déclarer absent.</div>' : "") +
     (equipeSeule ? '<div class="alert ok" style="margin-top:14px"><span>ℹ</span><div><b>Mon pointage :</b> <span class="chip ' + mine.chip + '"><span class="dot"></span>' + mine.txt + '</span> — votre feuille est validée par votre responsable. <a onclick="goto(\'mon-pointage\')">Ouvrir mon pointage</a></div></div>' : "") +
     (isAdmin() && S.backup.due ? '<div class="alert bad" style="margin-top:14px"><span>⚠</span><div><b>Sauvegarde à faire</b> — la semaine ' + esc(S.backup.semaine) + ' est validée mais n\'a pas encore été sauvegardée. <a onclick="ouvrirSauvegarde()">Faire la sauvegarde</a></div></div>' : "") +
     (isStaff() && anneeSuivanteAGenerer() ? '<div class="alert warn" style="margin-top:14px"><span>📅</span><div><b>Fin d\'année</b> — pensez à générer les semaines de <b>' + anneeSuivanteAGenerer() + '</b>. ' + (isAdmin() ? '<a onclick="ouvrirSemaines()">Générer maintenant</a>' : 'À faire par l\'administrateur (Référentiel → Semaines).') + '</div></div>' : "") +
     '<div class="kpis" style="margin-top:14px">' +
-      '<div class="kpi"><div class="n">' + d.length + '</div><div class="l">Collaborateurs présents</div></div>' +
-      '<div class="kpi"><div class="n" style="color:var(--green)">' + c.ok + '</div><div class="l">Complets</div></div>' +
-      '<div class="kpi"><div class="n" style="color:var(--orange)">' + c.ctrl + '</div><div class="l">À contrôler</div></div>' +
-      '<div class="kpi"><div class="n" style="color:var(--red)">' + c.miss + '</div><div class="l">Non renseignés</div></div>' +
+      kpi("tous", c.tous, "Tous") +
+      kpi("manquant", c.manquant, "Non renseignés", "var(--red)") +
+      kpi("controle", c.controle, "À contrôler", "var(--orange)") +
+      kpi("valide", c.valide, "Validés", "var(--green)") +
       '<div class="kpi"><div class="n" style="color:var(--accent)">' + (fmt(totHeures) || "0") + ' h</div><div class="l">Total heures pointées</div></div></div>' +
-    '<div class="card" style="margin-top:14px"><div class="between" style="margin-bottom:10px"><h3 style="margin:0">État des pointages</h3>' +
-      '<span class="muted">' + validated + ' / ' + d.length + ' validés</span></div>' +
-      '<div class="grid-wrap"><table class="grid"><thead><tr><th>Collaborateur</th><th class="num">Heures</th><th>État</th><th></th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="4" class="muted">' + (equipeSeule ? "Aucun collaborateur de votre équipe n'est présent cette semaine. L'administrateur affecte les équipes dans Référentiel → Collaborateurs." : "Aucun collaborateur présent sur cette semaine.") + '</td></tr>') + '</tbody></table></div></div>' +
+    repart +
+    '<div class="card" style="margin-top:14px"><div class="between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap"><h3 style="margin:0">État des pointages</h3>' +
+      '<input class="inp" placeholder="Rechercher un nom" value="' + esc(S.dashQ || "") + '" oninput="dashRecherche(this.value)" style="max-width:240px"></div>' +
+      '<div id="dash-list">' + dashListe() + '</div></div>' +
     (equipeSeule ? "" : '<div class="card" style="margin-top:14px"><h3 style="margin-top:0">Évolution des heures pointées</h3>' +
       '<div class="muted" style="font-size:12px;margin-bottom:6px">Total d\'heures par semaine — 12 dernières semaines.</div>' +
       trendChart(S.dashTrend) + '</div>');
@@ -1413,23 +1540,6 @@ function trendChart(data) {
     '<polyline points="' + line + '" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>' +
     dots + xlab + '</svg></div>';
 }
-// Carte « Valider la semaine (2e niveau) » : bouton inactif tant qu'une feuille
-// bloque, avec la liste nominative et un raccourci vers chaque feuille.
-function carteValiderSemaine(bloquants, n) {
-  const resp = (u) => { const x = u.responsable_id && (S.dashUsers || []).find((y) => y.id === u.responsable_id); return x ? " · resp. " + esc(fullName(x)) : ""; };
-  return '<div class="card" style="margin-top:14px"><div class="between"><h3 style="margin:0">Valider la semaine (2e niveau)</h3>' +
-      '<span class="muted">' + (n - bloquants.length) + ' / ' + n + ' validées</span></div>' +
-    (bloquants.length
-      ? '<div class="alert warn"><span>⚠</span><div><b>' + bloquants.length + ' feuille(s) bloquent la semaine.</b> Toutes les feuilles doivent être validées avant de verrouiller — absents compris (« Déclarer absent »).</div></div>' +
-        '<div class="grid-wrap" style="margin-top:10px"><table class="grid"><tbody>' +
-        bloquants.map((r) => '<tr><td><b>' + esc(fullName(r.u)) + '</b><div class="muted" style="font-size:12px">' + (r.statut === "manquant" ? "Aucune heure saisie" : fmt(r.total) + " h") + resp(r.u) + '</div></td>' +
-          '<td><span class="chip ' + STATE_META[r.statut].chip + '"><span class="dot"></span>' + STATE_META[r.statut].txt + '</span></td>' +
-          '<td style="text-align:right;white-space:nowrap">' + (r.statut === "manquant" ? '<button class="btn sm" onclick="askAbsent(\'' + r.u.id + '\')">Déclarer absent</button> ' : "") +
-            '<button class="btn sm primary" onclick="openCollab(\'' + r.u.id + '\')">' + (r.statut === "manquant" ? "Ouvrir" : "Contrôler") + '</button></td></tr>').join("") +
-        '</tbody></table></div>'
-      : '<div class="alert ok"><span>✓</span> Toutes les feuilles sont validées : la semaine peut être verrouillée.</div>') +
-    '<div class="row" style="margin-top:12px"><button class="btn primary" ' + (bloquants.length ? "disabled" : "") + ' onclick="askValiderSemaine(' + n + ')">✓ Valider et verrouiller la semaine</button></div></div>';
-}
 window.askValiderSemaine = (n) => {
   S.modal = modal("Valider la semaine " + S.semaine.numero + " ?",
     '<p>Les ' + n + ' feuilles validées vont être <b>verrouillées</b>, à votre nom, comme valideur de 2e niveau.</p>' +
@@ -1444,9 +1554,13 @@ function viewExport() {
     '<div class="between"><div><h3 style="margin:0">' + esc(semLabel(S.semaine)) + '</h3>' +
       '<div class="muted">L\'export ne contient que cette semaine, et seulement les pointages validés.</div></div>' +
       '<div class="row">' + weekPicker() + '<button class="btn" onclick="exportCSV()">↓ CSV</button>' +
-      '<button class="btn primary" onclick="exportXLSX()">↓ Excel (3 feuilles)</button>' +
-      '<button class="btn" onclick="goto(\'email\')">✉ Envoyer par e-mail</button></div></div>' +
-    '<div class="alert ok" style="margin-top:8px"><span>ℹ</span> Feuille Excel : <b>Détail</b> · <b>Synthèse collaborateurs</b> · <b>Synthèse chantier</b> (bâtiment / niveau / travaux / imputation).</div>' +
+      '<button class="btn primary" onclick="exportXLSX()">↓ Excel (5 onglets)</button>' +
+      (isFinal() ? '<button class="btn" onclick="goto(\'email\')">✉ Envoyer par e-mail</button>' : "") + '</div></div>' +
+    '<div class="alert ok" style="margin-top:8px"><span>ℹ</span><div>Onglets Excel :<br>' +
+      '<b>Pointage hebdo RJH</b> — copier les lignes 2 à la fin, coller sous la dernière ligne du fichier « Pointage hebdo RJH » ;<br>' +
+      '<b>Synthèse collaborateurs RHMO</b> — une ligne par personne, heures travaillées à côté du nom ;<br>' +
+      '<b>ETT</b> — intérimaires : Nom Prénom · Date · Temps, avec filtres, pour les relevés hebdo ;<br>' +
+      '<b>Détail</b> · <b>Synthèse chantier</b> (bâtiment / niveau / travaux / imputation).</div></div>' +
     '<div class="alert warn" style="margin-top:8px"><span>⚠</span><div><b>Seuls les pointages validés ou verrouillés sont exportés.</b> ' +
       'Les feuilles encore en brouillon ou à contrôler sont écartées, et leur nombre est annoncé après l\'export. ' +
       'Valide la semaine avant d\'envoyer le fichier à la comptabilité.</div></div>' +
@@ -1509,20 +1623,73 @@ async function sendExportEmail() {
     alert("Envoi impossible : " + errMsg(e) + "\n\nLes fonctions e-mail ont-elles été déployées dans Supabase ?");
   }
 }
+// ---- Classeur Excel v2.7 : 5 onglets ----
+//  1. Pointage hebdo RJH          → à coller sous les semaines précédentes du fichier unique « Pointage hebdo RJH ».
+//  2. Synthèse collaborateurs RHMO → une ligne par personne, heures travaillées à côté du nom.
+//  3. ETT                          → intérimaires : Nom Prénom · Date · Temps, avec filtres.
+//  4. Détail                       → toutes les colonnes, avec filtres.
+//  5. Synthèse chantier            → par bâtiment / niveau / travaux / imputation.
+// Les dates sont de vraies dates Excel (numéro de série), pour trier et filtrer.
+const serieExcel = (iso) => { const p = String(iso).slice(0, 10).split("-").map(Number); return (Date.UTC(p[0], p[1] - 1, p[2]) - Date.UTC(1899, 11, 30)) / 864e5; };
+function feuilleAoa(aoa, opts) {
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const o = opts || {};
+  if (o.largeurs) ws["!cols"] = o.largeurs.map((w) => ({ wch: w }));
+  if (o.filtre && aoa.length > 1) ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: aoa[0].length - 1 } }) };
+  // Formats : colonnes de dates et d'heures, à partir de la 2e ligne.
+  for (let r = 1; r < aoa.length; r++) {
+    (o.dates || []).forEach((c) => { const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (cell && cell.t === "n") cell.z = "dd/mm/yyyy"; });
+    (o.heures || []).forEach((c) => { const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (cell && cell.t === "n") cell.z = "0.00"; });
+  }
+  return ws;
+}
 function buildWorkbook(rows) {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "Détail");
-  // specs §11.1 : Collaborateur, E-mail, Total heures — l'e-mail manquait.
+  const lundi = String(S.semaine.date_debut).slice(0, 10);
+  const jourSerie = (i) => serieExcel(lundi) + i;
+  const sem = "Sem" + ("0" + S.semaine.numero).slice(-2);
+  const estAbsence = (r) => IMPUTATIONS_ABSENCE.includes(String(r.Imputation || "").toUpperCase());
+
+  // 1. Pointage hebdo RJH — même ordre de colonnes que le fichier de suivi.
+  const rjh = [["Semaine", "Date", "Nom Prénom", "Bâtiment", "Niveau", "Salle", "Travaux", "Imputation", "Temps (H)", "Info complémentaire"]];
+  rows.forEach((r) => {
+    if (r._jour == null) {   // absent toute la semaine : une ligne au lundi, 0 h, sans imputation
+      const motif = String(r["Motif d'absence"] || "");
+      rjh.push([sem, jourSerie(0), r["Nom Prénom"], "", "", "", "Absent – " + motif.split(" (")[0], "", 0, "Absent toute la semaine. " + motif]);
+    } else {
+      rjh.push([sem, jourSerie(r._jour), r["Nom Prénom"], r["Bâtiment"], r.Niveau, r.Salle, r.Travaux, r.Imputation, round2(r.Heures), r.Observation]);
+    }
+  });
+  XLSX.utils.book_append_sheet(wb, feuilleAoa(rjh, { largeurs: [9, 11, 26, 10, 8, 10, 22, 11, 10, 36], dates: [1], heures: [8], filtre: true }), "Pointage hebdo RJH");
+
+  // 2. Synthèse collaborateurs RHMO — heures travaillées (hors absences) à côté du nom.
   // Les sommes sont arrondies : sans cela, 8,1 + 8,2 arrivait dans le classeur
   // sous la forme 16,299999999999997 (constat CALC-01).
   const byC = {};
   rows.forEach((r) => {
-    const c = byC[r.Collaborateur] || (byC[r.Collaborateur] = { "E-mail": r["E-mail"], Grade: r.Grade, motif: r["Motif d'absence"], h: 0 });
-    c.h += r.Heures;
+    const c = byC[r["Nom Prénom"]] || (byC[r["Nom Prénom"]] = { r, h: 0, abs: 0 });
+    if (estAbsence(r)) c.abs += r.Heures; else c.h += r.Heures;
   });
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(
-    Object.entries(byC).map(([k, v]) => ({ Collaborateur: k, "E-mail": v["E-mail"], Grade: v.Grade, "Total heures": round2(v.h), "Motif d'absence": v.motif }))
-  ), "Synthèse collaborateurs");
+  const noms = Object.keys(byC).sort((a, b) => a.localeCompare(b, "fr"));
+  const rhmo = [["Nom Prénom", "Heures RHMO", "Heures d'absence", "Statut", "Société", "Grade", "E-mail", "Absence semaine entière"]];
+  noms.forEach((n) => { const c = byC[n]; rhmo.push([n, round2(c.h), round2(c.abs), c.r.Statut, c.r["Société"], c.r.Grade, c.r["E-mail"], c.r["Motif d'absence"]]); });
+  rhmo.push(["TOTAL", round2(noms.reduce((a, n) => a + byC[n].h, 0)), round2(noms.reduce((a, n) => a + byC[n].abs, 0)), "", "", "", "", ""]);
+  rhmo.push([]);
+  rhmo.push(["Heures RHMO = heures travaillées. Les absences (imputations " + IMPUTATIONS_ABSENCE.join(", ") + ") sont à part."]);
+  XLSX.utils.book_append_sheet(wb, feuilleAoa(rhmo, { largeurs: [28, 13, 15, 16, 18, 20, 32, 28], heures: [1, 2] }), "Synthèse collaborateurs RHMO");
+
+  // 3. ETT — intérimaires seulement (statut ETT de la fiche collaborateur).
+  const ett = [["Nom Prénom", "Date", "Temps (H)"]];
+  rows.filter((r) => r._statut === "ett" && r._jour != null).forEach((r) => ett.push([r["Nom Prénom"], jourSerie(r._jour), round2(r.Heures)]));
+  const ettVide = ett.length === 1;
+  if (ettVide) ett.push(["Aucun intérimaire cette semaine (statut « ETT » à renseigner dans Référentiel → Collaborateurs)."]);
+  XLSX.utils.book_append_sheet(wb, feuilleAoa(ett, { largeurs: [28, 12, 11], dates: [1], heures: [2], filtre: !ettVide }), "ETT");
+
+  // 4. Détail — toutes les colonnes, avec filtres.
+  const det = XLSX.utils.json_to_sheet(rows);
+  if (rows.length) det["!autofilter"] = { ref: det["!ref"] };
+  det["!cols"] = [26, 30, 20, 16, 16, 8, 11, 10, 10, 8, 10, 22, 11, 8, 30, 22, 22, 22].map((w) => ({ wch: w }));
+  XLSX.utils.book_append_sheet(wb, det, "Détail");
   // Synthèse chantier : les lignes d'absence (0 h, sans bâtiment) n'y ont pas leur place.
   const travail = rows.filter((r) => r.Heures);
   const agg = (key) => { const m = {}; travail.forEach((r) => m[r[key]] = (m[r[key]] || 0) + r.Heures); return Object.entries(m).map(([k, v]) => ({ [key]: k, "Total heures": round2(v) })); };
@@ -1583,9 +1750,11 @@ function viewRef() {
         '<button class="btn sm' + (filtreSans ? "" : " primary") + '" onclick="setRefFiltre(\'tous\')">Tous (' + RA.users.length + ')</button>' +
         '<button class="btn sm' + (filtreSans ? " primary" : "") + '" onclick="setRefFiltre(\'sans\')">Sans responsable (' + nbSans + ')</button></div>' +
       (filtreSans && !nbSans ? '<p class="muted">Tous les collaborateurs actifs ont un responsable.</p>' : "") +
-      '<div class="grid-wrap"><table class="grid"><thead><tr><th>Prénom</th><th>Nom</th><th>E-mail</th><th>Grade</th><th>Responsable</th><th>Présence</th><th>E-mail</th><th>Compte</th><th></th></tr></thead><tbody>' +
-      liste.map((u) => '<tr><td>' + esc(u.prenom) + '</td><td>' + esc(u.nom) + '</td><td class="muted">' + esc(u.email) + '</td>' +
+      '<div class="grid-wrap"><table class="grid"><thead><tr><th>Nom</th><th>Prénom</th><th>E-mail</th><th>Grade</th><th>Statut</th><th>Société</th><th>Responsable</th><th>Présence</th><th>E-mail</th><th>Compte</th><th></th></tr></thead><tbody>' +
+      liste.slice().sort(triNom).map((u) => '<tr><td><b>' + esc(u.nom) + '</b></td><td>' + esc(u.prenom) + '</td><td class="muted">' + esc(u.email) + '</td>' +
         '<td style="white-space:nowrap">' + esc(GRADE_LABEL[u.grade] || "") + (u.est_admin ? ' <span class="rolepill" style="font-size:10px">Admin</span>' : "") + '</td>' +
+        '<td style="white-space:nowrap">' + (u.statut ? esc(STATUT_COURT[u.statut]) : '<span class="muted">—</span>') + '</td>' +
+        '<td style="white-space:nowrap">' + esc(u.societe || "") + '</td>' +
         '<td style="white-space:nowrap">' + responsableCell(u) + '</td>' +
         '<td class="muted" style="font-size:12px;white-space:nowrap">' + esc(presenceLabel(u)) + '</td>' +
         '<td>' + (u.email_valide ? '<span class="chip green"><span class="dot"></span>Validé</span>' : '<span class="chip orange"><span class="dot"></span>En attente</span>') + '</td>' +
@@ -1595,29 +1764,37 @@ function viewRef() {
           '<button class="btn sm" onclick="setUser(\'' + u.id + '\',{actif:' + (!u.actif) + '})">' + (u.actif ? "Désactiver" : "Réactiver") + '</button></td></tr>').join("") +
       '</tbody></table></div>' +
       '<div class="row" style="margin-top:12px">' +
-        '<input class="inp" id="nu-p" placeholder="Prénom" style="max-width:130px">' +
         '<input class="inp" id="nu-n" placeholder="Nom" style="max-width:130px">' +
+        '<input class="inp" id="nu-p" placeholder="Prénom" style="max-width:130px">' +
         '<input class="inp" id="nu-e" placeholder="e-mail" style="max-width:200px">' +
         '<select class="inp" id="nu-g" style="max-width:190px" title="Grade">' + GRADES.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("") + '</select>' +
+        '<select class="inp" id="nu-s" style="max-width:170px" title="Statut"><option value="">— statut —</option>' + STATUTS.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("") + '</select>' +
+        '<input class="inp" id="nu-so" placeholder="Société / agence" style="max-width:160px">' +
         '<select class="inp" id="nu-r" style="max-width:260px" title="Responsable">' + responsableOptions(null, null, "— responsable —") + '</select>' +
         '<select class="inp" id="nu-a" style="max-width:230px" title="Semaine d\'arrivée">' + semaineOptions(null, "debut", "— présent depuis toujours —") + '</select>' +
         '<button class="btn" onclick="addUser()">＋ Ajouter</button></div>' +
       '<p class="muted" style="font-size:12px;margin-top:8px">Pour un arrivé en cours d\'année, choisis sa <b>semaine d\'arrivée</b> : il ne sera pas compté « Non renseigné » sur les semaines précédentes. La semaine de sortie se renseigne plus tard via « Modifier ».</p>';
   } else if (S.refTab === "travaux") {
-    inner = '<p class="muted" style="font-size:13px">Une typologie = une imputation (relation fixe). L\'imputation s\'affiche automatiquement à la saisie.</p>' +
+    inner = '<p class="muted" style="font-size:13px">Une typologie = une imputation (relation fixe). L\'imputation s\'affiche automatiquement à la saisie. ' +
+        '« Modifier » change le libellé ou le code ; « Supprimer » n\'est possible que pour un travaux jamais utilisé — sinon, désactivez-le.</p>' +
       '<div class="grid-wrap"><table class="grid"><thead><tr><th>Typologie</th><th>Imputation</th><th>État</th><th></th></tr></thead><tbody>' +
       RA.typologies.map((t) => '<tr><td><b>' + esc(t.libelle) + '</b></td><td>' + esc(t.imputation) + '</td>' +
         '<td>' + (t.actif ? "Actif" : "Inactif") + '</td>' +
-        '<td style="text-align:right"><button class="btn sm" onclick="setRow(\'typologies_travaux\',\'' + t.id + '\',{actif:' + (!t.actif) + '})">' + (t.actif ? "Désactiver" : "Activer") + '</button></td></tr>').join("") +
+        '<td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editTypo(\'' + t.id + '\')">Modifier</button> ' +
+          '<button class="btn sm" onclick="setRow(\'typologies_travaux\',\'' + t.id + '\',{actif:' + (!t.actif) + '})">' + (t.actif ? "Désactiver" : "Activer") + '</button> ' +
+          '<button class="btn sm danger" onclick="supprRef(\'typologies_travaux\',\'' + t.id + '\')">Supprimer</button></td></tr>').join("") +
       '</tbody></table></div><div class="row" style="margin-top:12px">' +
         '<input class="inp" id="tv-l" placeholder="Typologie" style="max-width:180px"><input class="inp" id="tv-i" placeholder="IMP-00" style="max-width:120px">' +
         '<button class="btn" onclick="addTypo()">＋ Ajouter</button></div>';
   } else {
     const key = S.refTab; const list = RA[key];
-    inner = '<div class="pill-list" style="margin-bottom:12px">' +
-      list.map((r) => '<span class="tag' + (r.actif ? "" : "" ) + '" style="' + (r.actif ? "" : "opacity:.5") + '">' + esc(r.code) +
-        ' <a onclick="setRow(\'' + key + '\',\'' + r.id + '\',{actif:' + (!r.actif) + '})" style="color:var(--muted);margin-left:4px">' + (r.actif ? "✕" : "↺") + '</a></span>').join("") +
-      '</div><div class="row"><input class="inp" id="rf-new" placeholder="Nouveau code" style="max-width:180px"><button class="btn" onclick="addRef(\'' + key + '\')">＋ Ajouter</button></div>' +
+    inner = '<p class="muted" style="font-size:13px">« Supprimer » n\'est possible que pour un code jamais utilisé dans un pointage — sinon, désactivez-le : il disparaît des listes de saisie et l\'historique reste juste.</p>' +
+      '<div class="grid-wrap"><table class="grid"><thead><tr><th>Code</th><th>État</th><th></th></tr></thead><tbody>' +
+      list.map((r) => '<tr' + (r.actif ? "" : ' style="opacity:.6"') + '><td><b>' + esc(r.code) + '</b></td><td>' + (r.actif ? "Actif" : "Inactif") + '</td>' +
+        '<td style="text-align:right;white-space:nowrap"><button class="btn sm" onclick="editCode(\'' + key + '\',\'' + r.id + '\')">Modifier</button> ' +
+          '<button class="btn sm" onclick="setRow(\'' + key + '\',\'' + r.id + '\',{actif:' + (!r.actif) + '})">' + (r.actif ? "Désactiver" : "Activer") + '</button> ' +
+          '<button class="btn sm danger" onclick="supprRef(\'' + key + '\',\'' + r.id + '\')">Supprimer</button></td></tr>').join("") +
+      '</tbody></table></div><div class="row" style="margin-top:12px"><input class="inp" id="rf-new" placeholder="Nouveau code" style="max-width:180px"><button class="btn" onclick="addRef(\'' + key + '\')">＋ Ajouter</button></div>' +
       (key !== "batiments" ? '<div class="muted" style="font-size:12px;margin-top:8px">Laissé sans bâtiment = disponible pour tous les bâtiments.</div>' : "");
   }
   return '<h1>Données de référence</h1><div class="tabs">' +
@@ -1728,15 +1905,18 @@ window.editUser = async (id) => {
   const { count } = await sb.from("feuilles").select("*", { count: "exact", head: true }).eq("app_user_id", id);
   const nbPointages = count || 0;
   S.modal = modal("Modifier " + esc(fullName(u)),
-    '<div class="field"><label>Prénom</label><input class="inp" id="eu-p" value="' + esc(u.prenom) + '"></div>' +
     '<div class="field"><label>Nom</label><input class="inp" id="eu-n" value="' + esc(u.nom) + '"></div>' +
+    '<div class="field"><label>Prénom</label><input class="inp" id="eu-p" value="' + esc(u.prenom) + '"></div>' +
     '<div class="field"><label>E-mail</label><input class="inp" id="eu-e" value="' + esc(u.email) + '"></div>' +
+    '<div class="field"><label>Statut</label><select class="inp" id="eu-s"><option value="">— non renseigné —</option>' +
+      STATUTS.map(([k, l]) => '<option value="' + k + '"' + (u.statut === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
+    '<div class="field"><label>Société (agence d\'intérim, entreprise sous-traitante, AXIMA…)</label><input class="inp" id="eu-so" value="' + esc(u.societe || "") + '"></div>' +
     (u.auth_id ? '<div class="alert warn" style="font-size:12px"><span>ℹ</span> Cette personne s\'est déjà connectée : changer l\'e-mail ici ne change pas son identifiant de connexion (utile surtout avant la 1ʳᵉ connexion).</div>' : "") +
     '<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px"><b style="font-size:13px">Grade et validation</b>' +
       '<div class="field" style="margin-top:8px"><label>Grade</label><select class="inp" id="eu-g">' +
         GRADES.map(([k, l]) => '<option value="' + k + '"' + (u.grade === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
       '<div class="field"><label>Responsable (valide ses heures)</label><select class="inp" id="eu-r">' + responsableOptions(u.id, u.responsable_id, "— aucun —") + '</select></div>' +
-      '<p class="muted" style="font-size:12px;margin:4px 0 10px">Seuls les chefs de chantier, conducteurs, responsables et directeurs travaux sont proposés. Sans responsable, les heures sont validées par un responsable ou directeur travaux.</p>' +
+      '<p class="muted" style="font-size:12px;margin:4px 0 10px">Seuls les chefs de chantier, responsables de zone, conducteurs, responsables et directeurs travaux sont proposés. Sans responsable, les heures sont validées par un responsable ou directeur travaux. Une <b>Assistante</b> consulte tout le chantier et fait l\'export, sans pointage à saisir ni responsable.</p>' +
       '<label style="display:flex;gap:8px;align-items:center;min-height:40px"><input type="checkbox" id="eu-adm"' + (u.est_admin ? " checked" : "") + '> Administrateur <span class="muted" style="font-size:12px">(référentiel, comptes, sauvegardes)</span></label>' +
     '</div>' +
     '<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px"><b style="font-size:13px">Présence</b>' +
@@ -1768,7 +1948,8 @@ window.saveUserEdit = async (id) => {
   const equipe = RA.users.filter((x) => x.responsable_id === id).length;
   if (equipe && GRADES_VALIDEURS.includes(u.grade) && !GRADES_VALIDEURS.includes(g) &&
       !confirm(equipe + " collaborateur(s) ont " + fullName(u) + " comme responsable. Avec ce grade, il ne peut plus valider : ils passeront « Sans responsable ». Continuer ?")) return;
-  const { error } = await sb.from("app_users").update({ prenom: p, nom: n, email: e, date_arrivee: a, date_sortie: z, grade: g, responsable_id: r, est_admin: adm }).eq("id", id);
+  const st = $("#eu-s").value || null, so = $("#eu-so").value.trim() || null;
+  const { error } = await sb.from("app_users").update({ prenom: p, nom: n, email: e, date_arrivee: a, date_sortie: z, grade: g, responsable_id: r, est_admin: adm, statut: st, societe: so }).eq("id", id);
   if (error) return alert(/duplicate|unique/i.test(errMsg(error)) ? "Cette adresse e-mail est déjà utilisée par un autre compte." : errMsg(error));
   if (moi) return location.reload();
   S.modal = null; toast("Collaborateur modifié."); refReload();
@@ -1791,7 +1972,8 @@ window.addUser = async () => {
   // juste avant d'envoyer l'invitation — c'est ce qui referme la fenêtre pendant
   // laquelle un tiers pouvait réclamer le compte.
   const a = $("#nu-a").value || null;
-  const { error } = await sb.from("app_users").insert({ prenom: p, nom: n, email: e, grade: g, responsable_id: r, email_valide: false, actif: true, date_arrivee: a });
+  const st = $("#nu-s").value || null, so = $("#nu-so").value.trim() || null;
+  const { error } = await sb.from("app_users").insert({ prenom: p, nom: n, email: e, grade: g, responsable_id: r, email_valide: false, actif: true, date_arrivee: a, statut: st, societe: so });
   if (error) return alert(errMsg(error));
   toast("Collaborateur ajouté. Valide son e-mail au moment de l'inviter."); refReload();
 };
@@ -1800,6 +1982,63 @@ window.addTypo = async () => {
   if (!l || !i) return alert("Typologie et imputation obligatoires.");
   const { error } = await sb.from("typologies_travaux").insert({ libelle: l, imputation: i, ordre: RA.typologies.length + 1 });
   if (error) return alert(errMsg(error)); refReload();
+};
+// ---- Référentiel : modifier / supprimer (v2.7) ----
+const REF_CHAMP = { typologies_travaux: "typologie_id", batiments: "batiment_id", niveaux: "niveau_id", salles: "salle_id" };
+const REF_NOM = { typologies_travaux: "ce travaux", batiments: "ce bâtiment", niveaux: "ce niveau", salles: "cette salle" };
+const REF_LISTE = { typologies_travaux: "typologies", batiments: "batiments", niveaux: "niveaux", salles: "salles" };
+window.editTypo = (id) => {
+  const t = RA.typologies.find((x) => x.id === id); if (!t) return;
+  S.modal = modal("Modifier « " + esc(t.libelle) + " »",
+    '<div class="field"><label>Typologie (libellé affiché à la saisie)</label><input class="inp" id="et-l" value="' + esc(t.libelle) + '"></div>' +
+    '<div class="field"><label>Code d\'imputation</label><input class="inp" id="et-i" value="' + esc(t.imputation) + '"></div>' +
+    '<div class="alert warn"><span>ℹ</span><div>Un nouveau code d\'imputation s\'applique aux heures des <b>semaines non verrouillées</b>. ' +
+      'Les semaines verrouillées (déjà exportées) gardent l\'ancien code.</div></div>',
+    '<button class="btn" onclick="closeModal()">Annuler</button><button class="btn primary" onclick="saveTypo(\'' + id + '\')">Enregistrer</button>');
+  render();
+};
+window.saveTypo = async (id) => {
+  const l = $("#et-l").value.trim(), i = $("#et-i").value.trim();
+  if (!l || !i) return alert("Typologie et imputation obligatoires.");
+  const { error } = await sb.from("typologies_travaux").update({ libelle: l, imputation: i }).eq("id", id);
+  if (error) return alert(/duplicate|unique/i.test(errMsg(error)) ? "Ce libellé existe déjà." : errMsg(error));
+  S.modal = null; toast("Travaux modifié."); refReload();
+};
+window.editCode = (key, id) => {
+  const r = (RA[key] || []).find((x) => x.id === id); if (!r) return;
+  S.modal = modal("Modifier le code « " + esc(r.code) + " »",
+    '<div class="field"><label>Code</label><input class="inp" id="ec-c" value="' + esc(r.code) + '"></div>' +
+    '<div class="alert warn"><span>⚠</span><div>Le nouveau code s\'affichera <b>partout</b>, y compris sur les semaines verrouillées et dans un nouvel export d\'une semaine passée. ' +
+      'Pour corriger une faute de frappe, c\'est parfait. Pour un <b>vrai changement de lieu</b>, ajoutez plutôt le nouveau code et désactivez l\'ancien.</div></div>',
+    '<button class="btn" onclick="closeModal()">Annuler</button><button class="btn primary" onclick="saveCode(\'' + key + '\',\'' + id + '\')">Enregistrer</button>');
+  render();
+};
+window.saveCode = async (key, id) => {
+  const c = $("#ec-c").value.trim(); if (!c) return alert("Le code est obligatoire.");
+  const { error } = await sb.from(key).update({ code: c }).eq("id", id);
+  if (error) return alert(/duplicate|unique/i.test(errMsg(error)) ? "Ce code existe déjà." : errMsg(error));
+  S.modal = null; toast("Code modifié."); refReload();
+};
+// Suppression : seulement si jamais utilisé. Sinon on propose de désactiver.
+window.supprRef = async (key, id) => {
+  const { count, error: e1 } = await sb.from("lignes").select("id", { count: "exact", head: true }).eq(REF_CHAMP[key], id);
+  if (e1) return alert(errMsg(e1));
+  const r = (RA[REF_LISTE[key]] || []).find((x) => x.id === id) || {};
+  const nom = r.libelle || r.code || "";
+  const desactiver = async () => {
+    if (r.actif === false) return alert("« " + nom + " » est déjà inactif.");
+    if (confirm("« " + nom + " » est utilisé dans " + (count || "des") + " ligne(s) de pointage : il ne peut pas être supprimé.\n\nLe désactiver ? Il disparaîtra des listes de saisie, l'historique restera juste."))
+      setRow(key, id, { actif: false });
+  };
+  if (count) return desactiver();
+  if (!confirm("Supprimer définitivement « " + nom + " » ? " + (key === "batiments" ? "Ses niveaux et salles propres seront supprimés aussi. " : "") + "Cette action est irréversible.")) return;
+  const { error } = await sb.from(key).delete().eq("id", id);
+  if (error) {
+    // Clé étrangère : utilisé ailleurs (niveaux / salles d'un bâtiment déjà pointés).
+    if (/foreign key|violates/i.test(errMsg(error))) return desactiver();
+    return alert(errMsg(error));
+  }
+  toast("« " + nom + " » supprimé."); refReload();
 };
 window.addRef = async (key) => {
   const code = $("#rf-new").value.trim(); if (!code) return;
