@@ -274,9 +274,9 @@ const sb = window.supabase.createClient(SB_URL, SB_KEY);
 // et à reporter dans ../VERSIONS.md avec la description de la correction.
 // Il s'affiche en haut à droite de l'écran : c'est le moyen de vérifier d'un coup d'œil
 // quelle version tourne réellement (et que le navigateur n'a pas gardé l'ancienne en cache).
-const APP_VERSION = "2.10";
+const APP_VERSION = "2.11";
 // Date de préparation, posée automatiquement par assemble.py : ne pas la modifier à la main.
-const APP_BUILD = "12/12/2026 à 16h38";
+const APP_BUILD = "14/12/2026 à 19h15";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
 const DCOL = ["h_lundi", "h_mardi", "h_mercredi", "h_jeudi", "h_vendredi"];
@@ -345,7 +345,9 @@ const triNom = (a, b) => fullName(a).localeCompare(fullName(b), "fr");
 //  - isFinal : Responsable / Directeur travaux → valide tout le monde, lui compris,
 //    et agit sur une semaine verrouillée ;
 //  - isChefEquipe : Chef de chantier / Responsable de zone / Conducteur → son équipe seulement.
-//  - isAssistante : lecture de tout le chantier et export, rien d'autre (v2.7).
+//  - isAssistante : lecture de tout le chantier et export (v2.7) ; depuis la v2.11
+//    (SQL/14), elle crée, corrige et valide (1er niveau) les feuilles non verrouillées
+//    et déclare les absents. Elle ne valide ni ne déverrouille la semaine.
 // La case Administrateur ne donne pas le droit de valider.
 const GRADES_EQUIPE = ["chef_chantier", "responsable_zone", "conducteur_travaux"];
 const isStaff = () => !!S.profile && (S.profile.est_admin || GRADES_FINAUX.includes(S.profile.grade));
@@ -359,6 +361,7 @@ const aTableauDeBord = () => isStaff() || isChefEquipe() || isAssistante();
 // Une assistante n'a pas de pointage à faire : jamais « Non renseignée ».
 const pointageAttendu = (u, sem) => u.actif && u.grade !== "assistante" && presentSemaine(u, sem);
 const peutValider = (u) => !!u && (isFinal() ||
+  (isAssistante() && u.id !== S.profile.id) ||
   (isChefEquipe() && u.id !== S.profile.id && u.responsable_id === S.profile.id));
 // Compte à affecter : ni responsable, ni valideur final (qui n'en a pas besoin).
 const sansResponsable = (u) => u.actif && !u.responsable_id && !GRADES_FINAUX.includes(u.grade) && u.grade !== "assistante";
@@ -1590,12 +1593,13 @@ function viewExport() {
     '<div class="between"><div><h3 style="margin:0">' + esc(semLabel(S.semaine)) + '</h3>' +
       '<div class="muted">L\'export ne contient que cette semaine, et seulement les pointages validés.</div></div>' +
       '<div class="row">' + weekPicker() + '<button class="btn" onclick="exportCSV()">↓ CSV</button>' +
-      '<button class="btn primary" onclick="exportXLSX()">↓ Excel (5 onglets)</button>' +
+      '<button class="btn primary" onclick="exportXLSX()">↓ Excel (6 onglets)</button>' +
       (isFinal() ? '<button class="btn" onclick="goto(\'email\')">✉ Envoyer par e-mail</button>' : "") + '</div></div>' +
     '<div class="alert ok" style="margin-top:8px"><span>ℹ</span><div>Onglets Excel :<br>' +
       '<b>Pointage hebdo RJH</b> — copier les lignes 2 à la fin, coller sous la dernière ligne du fichier « Pointage hebdo RJH » ;<br>' +
       '<b>Synthèse collaborateurs RHMO</b> — une ligne par personne, heures travaillées à côté du nom ;<br>' +
-      '<b>ETT</b> — intérimaires : Nom Prénom · Date · Temps, avec filtres, pour les relevés hebdo ;<br>' +
+      '<b>FIORI CDI AXIMA</b> — un bloc par CDI, présenté comme l\'écran de saisie FIORI ;<br>' +
+      '<b>SAP ETT AXIMA</b> — un bloc par intérimaire (L → D), pour les relevés hebdomadaires ;<br>' +
       '<b>Détail</b> · <b>Synthèse chantier</b> (bâtiment / niveau / travaux / imputation).</div></div>' +
     '<div class="alert warn" style="margin-top:8px"><span>⚠</span><div><b>Seuls les pointages validés ou verrouillés sont exportés.</b> ' +
       'Les feuilles encore en brouillon ou à contrôler sont écartées, et leur nombre est annoncé après l\'export. ' +
@@ -1659,12 +1663,14 @@ async function sendExportEmail() {
     alert("Envoi impossible : " + errMsg(e) + "\n\nLes fonctions e-mail ont-elles été déployées dans Supabase ?");
   }
 }
-// ---- Classeur Excel v2.7 : 5 onglets ----
+// ---- Classeur Excel v2.11 : 6 onglets ----
 //  1. Pointage hebdo RJH          → à coller sous les semaines précédentes du fichier unique « Pointage hebdo RJH ».
 //  2. Synthèse collaborateurs RHMO → une ligne par personne, heures travaillées à côté du nom.
-//  3. ETT                          → intérimaires : Nom Prénom · Date · Temps, avec filtres.
-//  4. Détail                       → toutes les colonnes, avec filtres.
-//  5. Synthèse chantier            → par bâtiment / niveau / travaux / imputation.
+//  3. FIORI CDI AXIMA              → un bloc par CDI, jours en colonnes, comme l'écran FIORI.
+//  4. SAP ETT AXIMA                → un bloc par intérimaire, jours L → D, comme le relevé hebdomadaire.
+//     (remplace l'ancien onglet « ETT »)
+//  5. Détail                       → toutes les colonnes, avec filtres.
+//  6. Synthèse chantier            → par bâtiment / niveau / travaux / imputation.
 // Les dates sont de vraies dates Excel (numéro de série), pour trier et filtrer.
 const serieExcel = (iso) => { const p = String(iso).slice(0, 10).split("-").map(Number); return (Date.UTC(p[0], p[1] - 1, p[2]) - Date.UTC(1899, 11, 30)) / 864e5; };
 function feuilleAoa(aoa, opts) {
@@ -1702,6 +1708,150 @@ function colorerParPersonne(ws, aoa, colNom) {
     }
   }
 }
+// v2.11 : onglets « en blocs », un bloc par personne séparé par une ligne vide.
+// Chaque bloc est décrit ligne par ligne (type + valeurs) puis mis en forme :
+// nom fusionné sur toute la largeur, en-tête gris, couleur vert / bleu alternée.
+const MOIS_COURT = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+const JOUR_COURT = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."];
+function grilleParJour(lignes) {
+  // 7 jours : heures travaillées, heures d'absence par code, motif d'absence semaine entière.
+  const g = { t: [0, 0, 0, 0, 0, 0, 0], abs: {}, semaine: "" };
+  lignes.forEach((r) => {
+    if (r._jour == null) { g.semaine = r["Motif d'absence"] || "Absent"; return; }
+    const code = String(r.Imputation || "").toUpperCase();
+    if (IMPUTATIONS_ABSENCE.includes(code)) {
+      const a = g.abs[code] || (g.abs[code] = [0, 0, 0, 0, 0, 0, 0]);
+      a[r._jour] += r.Heures || 0;
+    } else g.t[r._jour] += r.Heures || 0;
+  });
+  return g;
+}
+function parPersonne(rows, statut) {
+  const m = new Map();
+  rows.filter((r) => r._statut === statut).forEach((r) => {
+    if (!m.has(r["Nom Prénom"])) m.set(r["Nom Prénom"], []);
+    m.get(r["Nom Prénom"]).push(r);
+  });
+  return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "fr"));
+}
+// lignes : [{ type: "nom" | "entete" | "ligne" | "total" | "vide" | "note", v: [...], k: n° de bloc, f: {col: formule} }]
+function feuilleBlocs(lignes, nbCol, largeurs, opts) {
+  const o = opts || {};
+  const ws = XLSX.utils.aoa_to_sheet(lignes.map((l) => l.v.length ? l.v : [""]));
+  ws["!cols"] = largeurs.map((w) => ({ wch: w }));
+  ws["!merges"] = [];
+  const COULEURS = ["E2EFDA", "DDEBF7"];
+  const bord = { style: "thin", color: { rgb: "BFBFBF" } };
+  const cadre = { top: bord, bottom: bord, left: bord, right: bord };
+  const FMT_H = '0.00;-0.00;""';
+  lignes.forEach((l, r) => {
+    if (l.type === "vide") return;
+    if (l.type === "note") {
+      const c = ws[XLSX.utils.encode_cell({ r, c: 0 })];
+      if (c) c.s = { font: { bold: r === 0, sz: r === 0 ? 13 : 10, italic: r !== 0 } };
+      return;
+    }
+    if (l.type === "nom") ws["!merges"].push({ s: { r, c: 0 }, e: { r, c: nbCol - 1 } });
+    for (let c = 0; c < nbCol; c++) {
+      const a = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[a] || (ws[a] = { t: "z" });
+      if (l.f && l.f[c]) { cell.f = l.f[c]; if (cell.t === "z") { cell.t = "n"; cell.v = 0; } }
+      const st = { border: cadre };
+      if (l.type === "entete") {
+        st.fill = { fgColor: { rgb: "D9D9D9" } }; st.font = { bold: true };
+        st.alignment = { horizontal: "center", vertical: "center", wrapText: true };
+      } else {
+        st.fill = { fgColor: { rgb: COULEURS[l.k % 2] } };
+        if (l.type === "nom") st.font = { bold: true, sz: 12 };
+        if (l.type === "total") st.font = { bold: true };
+        if (cell.t === "n") st.numFmt = (o.dates || []).includes(c) && l.type === "ligne" ? "dd/mm" : FMT_H;
+      }
+      cell.s = st;
+    }
+  });
+  ws["!rows"] = lignes.map((l) => l.type === "entete" ? { hpt: 30 } : null);
+  return ws;
+}
+const col = (c) => XLSX.utils.encode_col(c);
+// 3. FIORI CDI AXIMA : catégories en lignes, jours (lun. → ven.) en colonnes.
+// Si la semaine est à cheval sur deux mois, FIORI la coupe en deux : une
+// colonne donne le total de la partie du nouveau mois.
+function ongletFiori(rows) {
+  const lundi = new Date(String(S.semaine.date_debut).slice(0, 10) + "T12:00:00");
+  const jours = [0, 1, 2, 3, 4].map((i) => { const d = new Date(lundi); d.setDate(d.getDate() + i); return d; });
+  const coupe = jours.findIndex((d, i) => i > 0 && d.getMonth() !== jours[0].getMonth());   // -1 : même mois
+  const entete = ["Catégorie"].concat(jours.map((d, i) => JOUR_COURT[i] + d.getDate()), ["Total"]);
+  if (coupe > 0) entete.push("Total " + MOIS_COURT[jours[coupe].getMonth()] + "\n(" + entete[coupe + 1] + " → " + entete[5] + ")");
+  const nbCol = entete.length;
+  const L = [
+    { type: "note", v: ["Saisie FIORI — CDI AXIMA — " + semLabel(S.semaine)] },
+    { type: "note", v: [coupe > 0
+      ? "Un bloc par personne. La semaine est à cheval sur deux mois : FIORI la coupe ; la dernière colonne donne le total de la 2e partie."
+      : "Un bloc par personne, à reporter dans FIORI (catégorie T = heures de travail)."] },
+    { type: "vide", v: [] },
+  ];
+  const personnes = parPersonne(rows, "cdi");
+  personnes.forEach(([nom, lignes], k) => {
+    const g = grilleParJour(lignes);
+    L.push({ type: "nom", v: [nom], k });
+    L.push({ type: "entete", v: entete, k });
+    const debut = L.length;
+    const cats = [];
+    const travaille = g.t.slice(0, 5).some((h) => h);
+    const codes = Object.keys(g.abs).sort();
+    if (travaille || (!codes.length && !g.semaine)) cats.push(["T – Heures de travail", g.t]);
+    codes.forEach((c) => cats.push([c + " – absence", g.abs[c]]));
+    if (g.semaine) cats.push(["Absent toute la semaine – " + g.semaine, [0, 0, 0, 0, 0]]);
+    cats.forEach(([lib, h]) => {
+      const r = L.length + 1;   // n° de ligne Excel
+      const f = { 6: "SUM(B" + r + ":F" + r + ")" };
+      if (coupe > 0) f[7] = "SUM(" + col(coupe + 1) + r + ":F" + r + ")";
+      const v = [lib].concat(h.slice(0, 5).map((x) => x ? round2(x) : null));
+      v.push(round2(h.slice(0, 5).reduce((a, b) => a + b, 0)));
+      if (coupe > 0) v.push(round2(h.slice(coupe, 5).reduce((a, b) => a + b, 0)));
+      L.push({ type: "ligne", v, k, f });
+    });
+    const tot = ["Total"], f = {};
+    for (let c = 1; c < nbCol; c++) {
+      f[c] = "SUM(" + col(c) + (debut + 1) + ":" + col(c) + L.length + ")";
+      tot.push(round2(L.slice(debut).reduce((a, l) => a + (Number(l.v[c]) || 0), 0)));
+    }
+    L.push({ type: "total", v: tot, k, f });
+    L.push({ type: "vide", v: [] });
+  });
+  if (!personnes.length) L.push({ type: "note", v: ["Aucun CDI cette semaine (statut « CDI » à renseigner dans Référentiel → Collaborateurs)."] });
+  return feuilleBlocs(L, nbCol, [34, 9, 9, 9, 9, 9, 9, 15]);
+}
+// 4. SAP ETT AXIMA : jours (L → D) en lignes, comme le relevé hebdomadaire d'activité.
+function ongletSapEtt(rows, jourSerie) {
+  const JL = ["L", "M", "M", "J", "V", "S", "D"];
+  const entete = ["Jour", "Date", "Absence — motif", "Absence — nb h", "Total travail"];
+  const L = [
+    { type: "note", v: ["Relevé hebdomadaire ETT — " + semLabel(S.semaine)] },
+    { type: "note", v: ["Un bloc par intérimaire, à reporter dans sa fiche « Relevé hebdomadaire d'activité » (lignes L → D)."] },
+    { type: "vide", v: [] },
+  ];
+  const personnes = parPersonne(rows, "ett");
+  personnes.forEach(([nom, lignes], k) => {
+    const g = grilleParJour(lignes);
+    const soc = String(lignes[0]["Société"] || "").replace(/\s*-\s*AXIMA\s*$/i, "");
+    L.push({ type: "nom", v: [nom + (soc ? "   —   " + soc : "")], k });
+    L.push({ type: "entete", v: entete, k });
+    const debut = L.length;
+    for (let d = 0; d < 7; d++) {
+      const codes = Object.keys(g.abs).filter((c) => g.abs[c][d]).sort();
+      const hAbs = codes.reduce((a, c) => a + g.abs[c][d], 0);
+      const motif = codes.join(", ") || (g.semaine && d < 5 ? "Absent – " + g.semaine : null);
+      L.push({ type: "ligne", v: [JL[d], jourSerie(d), motif, hAbs ? round2(hAbs) : null, g.t[d] ? round2(g.t[d]) : null], k });
+    }
+    const f = { 3: "SUM(D" + (debut + 1) + ":D" + L.length + ")", 4: "SUM(E" + (debut + 1) + ":E" + L.length + ")" };
+    const somme = (c) => round2(L.slice(debut).reduce((a, l) => a + (Number(l.v[c]) || 0), 0));
+    L.push({ type: "total", v: ["Total", null, null, somme(3), somme(4)], k, f });
+    L.push({ type: "vide", v: [] });
+  });
+  if (!personnes.length) L.push({ type: "note", v: ["Aucun intérimaire cette semaine (statut « ETT » à renseigner dans Référentiel → Collaborateurs)."] });
+  return feuilleBlocs(L, entete.length, [16, 9, 22, 14, 14], { dates: [1] });
+}
 function buildWorkbook(rows) {
   const wb = XLSX.utils.book_new();
   const lundi = String(S.semaine.date_debut).slice(0, 10);
@@ -1736,24 +1886,11 @@ function buildWorkbook(rows) {
   rhmo.push(["Heures RHMO = heures travaillées. Les absences (imputations " + IMPUTATIONS_ABSENCE.join(", ") + ") sont à part."]);
   XLSX.utils.book_append_sheet(wb, feuilleAoa(rhmo, { largeurs: [28, 13, 15, 16, 18, 20, 32, 28], heures: [1, 2] }), "Synthèse collaborateurs RHMO");
 
-  // 3. ETT — intérimaires seulement (statut ETT de la fiche collaborateur).
-  const ett = [["Nom Prénom", "Date", "Temps (H)"]];
-  // v2.8 : une ligne par personne et par jour, toutes imputations additionnées.
-  const parJour = new Map();
-  rows.filter((r) => r._statut === "ett" && r._jour != null).forEach((r) => {
-    const k = r["Nom Prénom"] + "|" + r._jour;
-    const x = parJour.get(k) || { n: r["Nom Prénom"], j: r._jour, h: 0 };
-    x.h += r.Heures || 0; parJour.set(k, x);
-  });
-  [...parJour.values()].sort((a, b) => a.n.localeCompare(b.n, "fr") || a.j - b.j)
-    .forEach((x) => ett.push([x.n, jourSerie(x.j), round2(x.h)]));
-  const ettVide = ett.length === 1;
-  if (ettVide) ett.push(["Aucun intérimaire cette semaine (statut « ETT » à renseigner dans Référentiel → Collaborateurs)."]);
-  const wsEtt = feuilleAoa(ett, { largeurs: [28, 12, 11], dates: [1], heures: [2], filtre: !ettVide });
-  if (!ettVide) colorerParPersonne(wsEtt, ett, 0);
-  XLSX.utils.book_append_sheet(wb, wsEtt, "ETT");
+  // 3. FIORI CDI AXIMA et 4. SAP ETT AXIMA (v2.11, remplacent l'onglet « ETT »).
+  XLSX.utils.book_append_sheet(wb, ongletFiori(rows), "FIORI CDI AXIMA");
+  XLSX.utils.book_append_sheet(wb, ongletSapEtt(rows, jourSerie), "SAP ETT AXIMA");
 
-  // 4. Détail — toutes les colonnes, avec filtres.
+  // 5. Détail — toutes les colonnes, avec filtres.
   const det = XLSX.utils.json_to_sheet(rows);
   if (rows.length) det["!autofilter"] = { ref: det["!ref"] };
   det["!cols"] = [26, 30, 20, 16, 16, 8, 11, 10, 10, 8, 10, 22, 11, 8, 30, 22, 22, 22].map((w) => ({ wch: w }));
@@ -2017,7 +2154,7 @@ window.editUser = async (id) => {
       '<div class="field" style="margin-top:8px"><label>Grade</label><select class="inp" id="eu-g">' +
         GRADES.map(([k, l]) => '<option value="' + k + '"' + (u.grade === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
       '<div class="field"><label>Responsable (valide ses heures)</label><select class="inp" id="eu-r">' + responsableOptions(u.id, u.responsable_id, "— aucun —") + '</select></div>' +
-      '<p class="muted" style="font-size:12px;margin:4px 0 10px">Seuls les chefs de chantier, responsables de zone, conducteurs, responsables et directeurs travaux sont proposés. Sans responsable, les heures sont validées par un responsable ou directeur travaux. Une <b>Assistante</b> consulte tout le chantier et fait l\'export, sans pointage à saisir ni responsable.</p>' +
+      '<p class="muted" style="font-size:12px;margin:4px 0 10px">Seuls les chefs de chantier, responsables de zone, conducteurs, responsables et directeurs travaux sont proposés. Sans responsable, les heures sont validées par un responsable ou directeur travaux. Une <b>Assistante</b> consulte tout le chantier, crée, corrige et valide les pointages (absents compris) et fait l\'export, sans pointage à saisir ni responsable. Elle ne valide ni ne déverrouille la semaine.</p>' +
       '<label style="display:flex;gap:8px;align-items:center;min-height:40px"><input type="checkbox" id="eu-adm"' + (u.est_admin ? " checked" : "") + '> Administrateur <span class="muted" style="font-size:12px">(référentiel, comptes, sauvegardes)</span></label>' +
     '</div>' +
     '<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px"><b style="font-size:13px">Présence</b>' +
